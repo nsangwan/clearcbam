@@ -1,0 +1,14 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.nsangwan/clearcbam",
+  "title": "ClearCBAM",
+  "description": "Check EU CBAM emissions, look up CN codes and compile XML drafts for importer review.",
+  "version": "1.0.0",
+  "websiteUrl": "https://cbam.preps.in",
+  "repository": {
+    "url": "https://github.com/nsangwan/clearcbam",
+    "source": "github",
+    "id": "1494914347"
+  },
+  "remotes": [{ "type": "streamable-http", "url": "https://cbam.preps.in/mcp" }]
+}
