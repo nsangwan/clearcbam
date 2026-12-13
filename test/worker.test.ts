@@ -1,0 +1,207 @@
+import { expect, it } from "vitest";
+import { env, exports } from "cloudflare:workers";
+import { createExecutionContext } from "cloudflare:test";
+import { Webhook } from "standardwebhooks";
+import worker from "../src/index";
+import {
+  check,
+  sample,
+  samples,
+  category,
+  extract,
+  fields,
+  type Row,
+} from "../src/verifier";
+import { compile, validateXML } from "../src/xmlCompiler";
+import { routes } from "../src/pages";
+const get = (path: string) => exports.default.fetch("https://unit.test" + path);
+const post = (path: string, data: any, cookie = "") =>
+  exports.default.fetch("https://unit.test" + path, {
+    method: "POST",
+    body: JSON.stringify(data),
+    headers: { cookie },
+  });
+it.each(samples.slice(0, 2))("valid $cn", (r) =>
+  expect(check(r).errors).toEqual([]),
+);
+it.each(Object.keys(routes))("serves %s", async (p) => {
+  const res = await get(p);
+  expect(res.status).toBe(200);
+  expect(await res.text()).toContain(routes[p][0]);
+});
+it.each(["DE", "FR", "NO", "CH", "IS", "LI", "ZZ"])("reject %s", (origin) =>
+  expect(check({ ...sample, origin }).errors.length).toBeGreaterThan(0),
+);
+it.each(["US123456", "FR1", "NL123!", "1234"])("bad EORI %s", (eori) =>
+  expect(check({ ...sample, eori }).errors.length).toBeGreaterThan(0),
+);
+it.each(["7318", "73180000", "76150000", "72040000"])("reject CN %s", (cn) =>
+  expect(category(cn)).toBeNull(),
+);
+it.each([
+  "25231000",
+  "28080000",
+  "31021012",
+  "31051000",
+  "27160000",
+  "28041000",
+  "72061000",
+  "73269098",
+  "76169990",
+])("accept CN %s", (cn) => expect(category(cn)).toBeTruthy());
+it("negative mass", () =>
+  expect(check({ ...sample, mass: "-1" }).errors[0].id).toBe("CBAM-10"));
+it("strict threshold", () => {
+  expect(check({ ...sample, defaultEmissions: "36" }).errors).toEqual([]);
+  expect(
+    check({ ...sample, period: "2027", defaultEmissions: "36.00001" }).errors[0]
+      .message,
+  ).toContain("CBAM-DEF-20PCT");
+});
+it("proof", () =>
+  expect(check({ ...sample, carbonPaid: "1" }).errors[0].id).toBe("CBAM-20"));
+it("balance", () => {
+  expect(check({ ...sample, see: "1.801" }).errors).toEqual([]);
+  expect(check({ ...sample, see: "1.80101" }).errors[0].id).toBe("CBAM-22");
+});
+it("exact round trip", () => {
+  const rows = ["0.1", "0.2"].map((mass) => ({
+    ...sample,
+    mass,
+    operator: 'Steel & "Co" <works>',
+    direct: mass,
+    see: "",
+    period: "2027",
+  }));
+  const { xml, mass, total } = compile(rows);
+  expect(xml).toContain("<CBAMDeclaration>");
+  expect(mass).toBe("0.3");
+  expect(total).toBe("120.3");
+  expect(validateXML(xml!)).toEqual(rows);
+  expect(() => validateXML(xml!.replace("120.3", "120.4"))).toThrow();
+  expect(() => validateXML(xml!.replace("&amp;", "&"))).toThrow();
+});
+it("parse CSV", () =>
+  expect(
+    extract(fields.join(",") + "\n" + fields.map((k) => sample[k]).join(",")),
+  ).toEqual([sample]));
+it("parse JSON", () =>
+  expect(extract(JSON.stringify(sample))).toEqual([sample]));
+it("parse mill text", () =>
+  expect(extract("CN code: 73181588\nNet mass: 100")[0].mass).toBe("100"));
+it("prevents duplicate certificate writes", async () => {
+  const r = await post("/api/invite", sample);
+  const cookie = r.headers.get("set-cookie")!.split(";")[0];
+  const path = new URL((await r.json<any>()).url).pathname;
+  expect((await get(path + "a")).status).toBe(404);
+  const page = await (await get(path)).text();
+  expect(page).toContain("Verified with ClearCBAM by PiStack");
+  expect(page).not.toContain(sample.eori);
+  const endpoint = "/api/v1" + path;
+  expect((await post(endpoint, { ...sample, see: "3" })).status).toBe(422);
+  const results = await Promise.all([
+    post(endpoint, sample),
+    post(endpoint, sample),
+  ]);
+  expect(results.filter((x) => x.ok)).toHaveLength(1);
+  expect((await get(path)).status).toBe(410);
+  const w = await exports.default.fetch("https://unit.test/api/workspace", {
+    headers: { cookie },
+  });
+  expect((await w.json<any>()).certificates).toEqual([sample]);
+  expect(
+    (await (await get("/api/workspace")).json<any>()).certificates,
+  ).toEqual([]);
+});
+it("limits exports and AI", async () => {
+  const db = env.CBAM_DO.getByName("quota");
+  for (const ai of [true, false])
+    expect(
+      await Promise.all([db.reserve(ai), db.reserve(ai), db.reserve(ai)]),
+    ).toEqual([true, true, false]);
+});
+it("HMAC subscription, replay and revoke", async () => {
+  const key = crypto.randomUUID(),
+    ref = "b".repeat(64),
+    db = env.CBAM_DO.getByName(ref);
+  const send = (status: string, time: number, valid = true) => {
+    const now = new Date();
+    const body = JSON.stringify({
+      type: "subscription.updated",
+      timestamp: new Date(time).toISOString(),
+      data: {
+        id: "sub",
+        metadata: { reference_id: ref },
+        status,
+        current_period_end: new Date(time + 86400000).toISOString(),
+        product_id: "84887905-9d86-48a0-b220-ac946a31dc88",
+      },
+    });
+    const sig = new Webhook(key, { format: "raw" }).sign("event", now, body);
+    return worker.fetch(
+      new Request("https://unit.test/api/webhooks/polar", {
+        method: "POST",
+        body,
+        headers: {
+          "webhook-id": "event",
+          "webhook-timestamp": String(Math.floor(+now / 1000)),
+          "webhook-signature": valid ? sig : "invalid",
+        },
+      }),
+      { ...env, POLAR_WEBHOOK_SECRET: key },
+      createExecutionContext(),
+    );
+  };
+  const t = Date.now();
+  expect((await send("active", t, false)).status).toBe(401);
+  expect((await send("active", t)).status).toBe(200);
+  expect((await db.status()).pro).toBe(true);
+  await send("canceled", t + 1);
+  await send("active", t);
+  expect((await db.status()).pro).toBe(false);
+});
+it.each(["initialize", "tools/list", "tools/call"])(
+  "MCP %s",
+  async (method) => {
+    const r = await post("/mcp", {
+      method,
+      id: 1,
+      jsonrpc: "2.0",
+      params: {
+        name: "verify_and_compile_cbam_declaration",
+        arguments: sample,
+      },
+    });
+    const body = await r.json<any>();
+    expect(body.result).toBeDefined();
+    if (method === "tools/call")
+      expect(body.result.content[0].text).toContain("QReport");
+    if (method === "tools/list") expect(body.result.tools).toHaveLength(2);
+  },
+);
+it("MCP lookup", async () =>
+  expect(
+    await (
+      await post("/mcp", {
+        jsonrpc: "2.0",
+        id: 2,
+        method: "tools/call",
+        params: {
+          name: "lookup_cbam_cn_code_rules",
+          arguments: { cn: "76042100" },
+        },
+      })
+    ).text(),
+  ).toContain("Aluminium products"));
+it("rejects invalid licenses", async () =>
+  expect((await post("/api/license", { key: "bad" })).status).toBe(403));
+it("rejects unsigned webhook without a secret", async () =>
+  expect((await post("/api/webhooks/polar", {})).status).toBe(503));
+it("blocks bad XML and emits no file on invalid rows", async () => {
+  expect(
+    (await post("/api/extract", { text: "<!DOCTYPE x><x/>" })).status,
+  ).toBe(400);
+  expect(
+    (await (await post("/api/export", samples[2])).json<any>()).xml,
+  ).toBeUndefined();
+});

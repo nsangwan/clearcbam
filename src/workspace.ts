@@ -1,0 +1,104 @@
+import { DurableObject } from "cloudflare:workers";
+import type { Row } from "./verifier";
+import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+export class CbamWorkspaceDO extends DurableObject<Env> {
+  private sql = this.ctx.storage.sql;
+  constructor(ctx: DurableObjectState, env: Env) {
+    super(ctx, env);
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS state(k TEXT PRIMARY KEY,v TEXT)",
+    );
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS links(id TEXT PRIMARY KEY, expires INTEGER, data TEXT, locked INTEGER DEFAULT 0)",
+    );
+    if (!this.get("secret"))
+      this.set("secret", randomBytes(32).toString("hex"));
+  }
+  private get(k: string) {
+    return this.sql
+      .exec<{ v: string }>("SELECT v FROM state WHERE k=?", k)
+      .toArray()[0]?.v;
+  }
+  private set(k: string, v: string) {
+    this.sql.exec("INSERT OR REPLACE INTO state VALUES (?,?)", k, v);
+  }
+  billing(id: string, time: number, until: number) {
+    if (time <= Number(this.get("time" + id) || 0)) return;
+    this.set("time" + id, String(time));
+    this.set("paid" + id, String(until));
+  }
+  status() {
+    const month = new Date().toISOString().slice(0, 7);
+    const pro =
+      this.sql
+        .exec(
+          "SELECT 1 FROM state WHERE k LIKE 'paid%' AND CAST(v AS INTEGER)>? LIMIT 1",
+          Date.now(),
+        )
+        .toArray().length > 0;
+    return {
+      month,
+      pro,
+      used: Number(this.get(month) || 0),
+      ai: Number(this.get("ai" + month) || 0),
+    };
+  }
+  reserve(ai = false) {
+    const { month, pro, used, ai: tokens } = this.status();
+    if (ai) {
+      if (tokens + 8192 > (pro ? 819200 : 16384)) return false;
+      this.set("ai" + month, String(tokens + 8192));
+    } else {
+      if (!pro && used >= 2) return false;
+      this.set(month, String(used + 1));
+    }
+    return true;
+  }
+  private sign(id: string) {
+    return createHmac("sha256", this.get("secret")!).update(id).digest("hex");
+  }
+  invite(row: Row) {
+    const id = crypto.randomUUID();
+    this.sql.exec("DELETE FROM links WHERE expires<? AND locked=0", Date.now());
+    this.sql.exec(
+      "INSERT INTO links(id,expires,data) VALUES(?,?,?)",
+      id,
+      Date.now() + 604800000,
+      JSON.stringify(row),
+    );
+    return id + "." + this.sign(id);
+  }
+  lookup(id: string, sig: string) {
+    if (
+      !/^[a-f0-9]{64}$/.test(sig) ||
+      !timingSafeEqual(Buffer.from(sig), Buffer.from(this.sign(id)))
+    )
+      return null;
+    const record = this.sql
+      .exec<{ data: string }>(
+        "SELECT data FROM links WHERE id=? AND locked=0 AND expires>?",
+        id,
+        Date.now(),
+      )
+      .toArray()[0];
+    return record ? (JSON.parse(record.data) as Row) : null;
+  }
+  lock(id: string, row: Row) {
+    return (
+      this.sql.exec(
+        "UPDATE links SET locked=1,data=? WHERE id=? AND locked=0 AND expires>?",
+        JSON.stringify(row),
+        id,
+        Date.now(),
+      ).rowsWritten === 1
+    );
+  }
+  certificates() {
+    return this.sql
+      .exec<{ data: string }>(
+        "SELECT data FROM links WHERE locked=1 ORDER BY rowid DESC LIMIT 100",
+      )
+      .toArray()
+      .map((x) => JSON.parse(x.data) as Row);
+  }
+}

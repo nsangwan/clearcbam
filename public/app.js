@@ -1,0 +1,290 @@
+const $ = (s) => document.querySelector(s),
+  form = $("form"),
+  record = JSON.parse(decodeURIComponent(document.body.dataset.record));
+async function api(path, data) {
+  const r = await fetch(
+    path,
+    data
+      ? {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify(data),
+        }
+      : {},
+  );
+  const v = await r.json();
+  if (!r.ok)
+    throw Error(
+      v.error ||
+        v.errors?.map((e) => e.id + " " + e.message).join(" ") ||
+        "Unable to process data.",
+    );
+  return v;
+}
+const values = () => Object.fromEntries(new FormData(form));
+const make = (tag, text, parent) => {
+  const el = document.createElement(tag);
+  el.textContent = text;
+  parent.append(el);
+  return el;
+};
+if ($("#mill")) {
+  $("#mill").textContent = [
+    record.operator,
+    record.installation,
+    record.origin,
+    record.cn,
+    record.period,
+  ].join(" · ");
+  if (record.cn === "27160000")
+    form.elements.mass.parentElement.firstChild.textContent =
+      "Production (MWh)";
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    try {
+      const v = await api("/api/v1" + location.pathname, values());
+      $("#message").textContent =
+        "Certificate locked. " +
+        v.total +
+        " tCO₂e recorded. The importer can now view your data.";
+      for (const x of form.elements) x.disabled = true;
+    } catch (e) {
+      $("#message").textContent = e.message;
+    }
+  };
+} else if (form) editor();
+function editor() {
+  let rows = [],
+    index = 0,
+    revision = 0,
+    timer,
+    files = [];
+  const result = $("#result"),
+    status = $("#status"),
+    download = $("#export");
+  function load(list, i = 0, sample = -1) {
+    rows = list;
+    index = i;
+    document.querySelectorAll("[data-i]").forEach((b, j) => {
+      b.classList.toggle("selected", j === sample);
+      b.setAttribute("aria-pressed", j === sample);
+    });
+    for (const x of form.querySelectorAll("input"))
+      x.value = rows[i][x.name] || "";
+    $("#pages").replaceChildren();
+    if (list.length > 1) {
+      const select = make("select", "", $("#pages"));
+      select.setAttribute("aria-label", "Goods record");
+      list.forEach((r, j) =>
+        make(
+          "option",
+          "Item " + (j + 1) + " / " + list.length + " · " + r.cn,
+          select,
+        ),
+      );
+      select.selectedIndex = i;
+      select.onchange = () => load(rows, select.selectedIndex);
+    }
+    refresh();
+  }
+  const fmt = (v) =>
+    Number(v).toLocaleString("en-GB", { maximumFractionDigits: 6 });
+  function refresh() {
+    rows[index] = values();
+    form.elements.mass.parentElement.firstChild.textContent =
+      rows[index].cn === "27160000" ? "Quantity (MWh)" : "Net mass (t)";
+    const id = ++revision;
+    clearTimeout(timer);
+    download.disabled = true;
+    status.textContent = "Checking…";
+    status.className = "";
+    $("#files").replaceChildren();
+    $("#link").replaceChildren();
+    files.forEach((x) => URL.revokeObjectURL(x));
+    files = [];
+    timer = setTimeout(async () => {
+      try {
+        const data = await api("/api/verify", rows);
+        if (id !== revision) return;
+        result.replaceChildren();
+        const errors = data.results.flatMap((r, i) =>
+          r.errors.map(
+            (e) =>
+              (rows.length > 1 ? "Item " + (i + 1) + " · " : "") +
+              e.id +
+              " " +
+              e.message,
+          ),
+        );
+        if (errors.length) {
+          status.className = "bad";
+          status.textContent = errors.length + " to review";
+          errors.forEach((e) => (make("div", e, result).className = "error"));
+          return;
+        }
+        status.textContent = "✓ 22 / 22 passed";
+        const r = data.results[index],
+          row = rows[index];
+        make(
+          "div",
+          rows.length > 1
+            ? "Item embedded emissions"
+            : "Total embedded emissions",
+          result,
+        ).className = "muted";
+        const metric = make("div", fmt(r.total), result);
+        metric.className = "metric";
+        make("span", " tCO₂e", metric);
+        make(
+          "div",
+          fmt(r.intensity) +
+            " tCO₂e/" +
+            data.unit +
+            " · " +
+            fmt(row.mass) +
+            " " +
+            data.unit +
+            " of " +
+            r.category.toLowerCase(),
+          result,
+        ).className = "muted";
+        const track = make("div", "", result);
+        track.className = "track";
+        for (const [label, v, cls] of [
+          ["Direct emissions", row.direct, "direct"],
+          ["Indirect electricity", r.indirect, "indirect"],
+          ["Precursors", row.precursorEmissions, "precursor"],
+        ]) {
+          const bar = make("div", "", track);
+          bar.className = cls;
+          bar.style.flex = Number(v);
+          const line = make("div", "", result);
+          line.className = "row";
+          make("i", "", line).className = cls;
+          make("span", label, line);
+          make("b", fmt(v) + " tCO₂e", line);
+        }
+        if (rows.length > 1)
+          make("p", "All items · " + data.total + " tCO₂e", result);
+        download.disabled = false;
+      } catch (e) {
+        if (id === revision) {
+          status.textContent = "Review";
+          result.textContent = e.message;
+        }
+      }
+    }, 200);
+  }
+  form.onsubmit = (e) => e.preventDefault();
+  form.oninput = () => {
+    document.querySelectorAll(".selected").forEach((x) => {
+      x.classList.remove("selected");
+      x.setAttribute("aria-pressed", "false");
+    });
+    refresh();
+  };
+  document
+    .querySelectorAll("[data-i]")
+    .forEach((btn, i) => (btn.onclick = () => load([record[i]], 0, i)));
+  const start = location.pathname.startsWith("/steel") ? 1 : 0;
+  load([record[start]], 0, start);
+  const panel = $("#import");
+  $("#upload").onclick = () => {
+    panel.hidden = !panel.hidden;
+  };
+  if (location.pathname === "/cbam-xml-validator") panel.hidden = false;
+  $("#file").onchange = async (e) => {
+    $("#raw").value = await e.target.files[0].text();
+  };
+  $("#parse").onclick = async () => {
+    $("#issue").textContent = "Reading…";
+    try {
+      const data = await api("/api/extract", {
+        text: $("#raw").value,
+        ai: $("#ai").checked,
+      });
+      load(data.rows);
+      panel.hidden = true;
+      $("#issue").textContent = "";
+      make("p", data.source + " · " + rows.length + " loaded", $("#pages"));
+    } catch (e) {
+      $("#issue").textContent = e.message;
+    }
+  };
+  async function workspace() {
+    const w = await api("/api/workspace");
+    $("#quota").textContent = w.pro
+      ? "Pro · Unlimited exports"
+      : Math.max(0, 2 - w.used) + " of 2 free exports left this month";
+    $("#certs").replaceChildren();
+    w.certificates.forEach(
+      (r) =>
+        (make(
+          "button",
+          "Load certificate · " + r.installation + " · " + r.period,
+          $("#certs"),
+        ).onclick = () => {
+          load([r]);
+          form.scrollIntoView();
+        }),
+    );
+  }
+  workspace().catch(() => ($("#quota").textContent = "Workspace unavailable"));
+  download.onclick = async () => {
+    const id = revision;
+    download.disabled = true;
+    try {
+      const { xml, csv, ...audit } = await api("/api/export", rows);
+      if (id !== revision) return;
+      if (!xml) throw Error("Check the declaration first.");
+      for (const [ext, body] of [
+        ["xml", xml],
+        ["csv", csv],
+        ["json", JSON.stringify(audit, null, 2)],
+      ]) {
+        const a = make("a", "↓ " + ext.toUpperCase(), $("#files"));
+        a.download = "clearcbam." + ext;
+        a.href = URL.createObjectURL(new Blob([body]));
+        files.push(a.href);
+      }
+      workspace();
+    } catch (e) {
+      $("#files").textContent = e.message;
+    }
+  };
+  $("#invite").onclick = async () => {
+    const link = $("#link");
+    try {
+      const { url } = await api("/api/invite", rows[index]);
+      link.textContent = "Single use · expires in 7 days";
+      const input = make("input", "", link);
+      input.readOnly = true;
+      input.value = url;
+      input.setAttribute("aria-label", "Supplier URL");
+      const copy = make("button", "Copy link", link);
+      copy.onclick = async () => {
+        input.select();
+        try {
+          await navigator.clipboard.writeText(url);
+          copy.textContent = "Copied";
+        } catch {
+          copy.textContent = "Select and copy the URL";
+        }
+      };
+    } catch (e) {
+      link.textContent = e.message;
+    }
+  };
+}
+if ($("#activate"))
+  $("#activate").onclick = async () => {
+    const el = $("#activation");
+    el.textContent = "Checking with Polar…";
+    try {
+      await api("/api/license", { key: $("#key").value.trim() });
+      el.textContent = "Pro access confirmed. Open the verifier to export.";
+    } catch (e) {
+      el.textContent = e.message;
+    }
+    $("#key").value = "";
+  };

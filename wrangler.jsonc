@@ -1,0 +1,17 @@
+{
+  "name": "clearcbam",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "account_id": "ebab7ac149fc15a373ae1a6a7043f8c8",
+  "assets": { "directory": "./public", "binding": "ASSETS" },
+  "ai": { "binding": "AI" },
+  "durable_objects": {
+    "bindings": [{ "name": "CBAM_DO", "class_name": "CbamWorkspaceDO" }],
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CbamWorkspaceDO"] }],
+  "vars": {
+    "SENTRY_DSN": "https://132a6a65b8e7dc210032e4596f5ceee4@o4511750465650688.ingest.de.sentry.io/4512593907023952",
+    "POLAR_CHECKOUT_URL": "https://buy.polar.sh/polar_cl_0TLl45nKCyjbel3JcqTSnQq6nGcKSaMSOORO73leWmU",
+  },
+}
