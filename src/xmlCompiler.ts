@@ -18,28 +18,33 @@ function read(xml: string) {
   }).parse(xml);
   const root = doc.CBAMDeclaration ?? doc.QReport;
   const rows = normalize(
-    [root.ImportedGoods]
-      .flat()
-      .map((g) => ({
-        eori: root.Declarant.EORI,
-        period: root.Period,
-        cn: g.CommodityCode,
-        origin: g.CountryOfOrigin,
-        installation: g.Installation.ID,
-        operator: g.Installation.Operator,
-        mass: g.Quantity,
-        direct: g.DirectEmissions,
-        fuel: g.FuelMWh,
-        electricity: g.IndirectEmissions.MWh,
-        gridFactor: g.IndirectEmissions.GridFactor,
-        precursorMass: g.Precursors.Tonnes,
-        precursorEmissions: g.Precursors.Emissions,
-        defaultEmissions: g.Precursors.Defaults,
-        carbonPaid: g.CarbonPaidEUR,
-        proof: g.Proof,
-        see: g.ReportedSEE,
-      })),
+    [root.ImportedGoods].flat().map((g) => ({
+      eori: root.Declarant.EORI,
+      period: root.Period,
+      cn: g.CommodityCode,
+      origin: g.CountryOfOrigin,
+      installation: g.Installation.ID,
+      operator: g.Installation.Operator,
+      mass: g.Quantity,
+      direct: g.DirectEmissions,
+      fuel: g.FuelMWh,
+      electricity: g.IndirectEmissions.MWh,
+      gridFactor: g.IndirectEmissions.GridFactor,
+      precursorMass: g.Precursors.Tonnes,
+      precursorEmissions: g.Precursors.Emissions,
+      defaultEmissions: g.Precursors.Defaults,
+      carbonPaid: g.CarbonPaidEUR,
+      proof: g.Proof,
+      see: g.ReportedSEE,
+    })),
   );
+  const parsedMass = rows.reduce((a, r) => a.plus(r.mass), new D(0));
+  const parsedTotal = rows.reduce((a, r) => a.plus(check(r).total), new D(0));
+  if (
+    root.SummaryTotals.Quantity !== parsedMass.toFixed() ||
+    root.SummaryTotals.TotalEmissions !== parsedTotal.toFixed()
+  )
+    throw Error("Summary mismatch");
   return rows;
 }
 export function compile(rows: Row[]) {
