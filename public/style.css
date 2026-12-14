@@ -105,18 +105,15 @@ p {
 }
 .hero p {
   font-size: 18px;
-  max-width: 585px;
+  max-width: 720px;
   line-height: 1.5;
-  margin-top: 15px;
+  margin-top: 10px;
 }
 .samples {
   gap: 10px;
   flex-wrap: wrap;
   margin: 0 0 22px;
   font-size: 14px;
-}
-.samples b {
-  margin-right: 6px;
 }
 button,
 .button {
@@ -139,13 +136,16 @@ button:hover,
 .samples button {
   border-radius: 24px;
   font-size: 13px;
-  background: transparent;
+  flex: 1 1 290px;
+  min-height: 52px;
+  line-height: 1.35;
 }
 .samples .selected {
   background: #fff4b6;
   border-color: #b79b00;
 }
 .samples button:before {
+  flex-shrink: 0;
   content: "";
   width: 8px;
   height: 8px;
@@ -403,9 +403,6 @@ footer b {
   .samples {
     gap: 6px;
   }
-  .samples b {
-    width: 100%;
-  }
   nav,
   footer {
     gap: 16px;
@@ -462,4 +459,45 @@ footer b {
   h2 {
     font-size: 21px;
   }
+}
+.hero .checks {
+  font-size: 15px;
+  color: var(--ink);
+}
+
+#pro {
+  margin-top: 18px;
+  padding: 16px;
+  border-radius: 10px;
+  background: var(--paper);
+  overflow-wrap: anywhere;
+}
+#pro ul {
+  padding-left: 18px;
+}
+#pro li + li {
+  margin-top: 6px;
+}
+#pro h3 {
+  font-size: 21px;
+  letter-spacing: -0.5px;
+}
+#result:has(.error) {
+  min-height: auto;
+}
+#pro .upgrade {
+  display: flex;
+  color: white;
+  background: var(--ink);
+}
+#pro .upgrade:hover {
+  background: var(--green);
+}
+.related {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px 24px;
+  margin-top: 28px;
+  font-size: 14px;
+  text-decoration: underline;
 }

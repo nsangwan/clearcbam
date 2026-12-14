@@ -9,13 +9,72 @@ import {
   fields,
   normalize,
   sample,
+  samples,
   type Row,
 } from "./verifier";
 import { compile, validateXML } from "./xmlCompiler";
-import { page, routes } from "./pages";
+import { page, routes, proUpgrade } from "./pages";
 type Bindings = Env & { POLAR_WEBHOOK_SECRET?: string };
 const base = "https://cbam.preps.in",
   key = "60d36106cfa14c2582b76bf2c9d2872f";
+type OpsPayload = { route: string; context: string } & (
+  | {
+      kind: "funnel";
+      stage:
+        | "sample_run"
+        | "real_run"
+        | "mcp_call"
+        | "upgrade_click"
+        | "checkout_paid";
+    }
+  | {
+      kind: "friction";
+      category: "verifier_fail";
+      rule: string;
+      message: string;
+    }
+);
+type OpsContext =
+  { execution: ExecutionContext; userAgent: string } | undefined;
+export function emitOpsEvent(ctx: OpsContext, payload: OpsPayload) {
+  if (!ctx) return;
+  ctx.execution.waitUntil(
+    fetch("https://ops.preps.in/v1/ingest", {
+      method: "POST",
+      // The collector classifies requests without a user agent as bots.
+      headers: {
+        "content-type": "application/json",
+        "user-agent": ctx.userAgent,
+      },
+      body: JSON.stringify({ app: "clearcbam", ...payload }),
+    }).catch(() => undefined),
+  );
+}
+
+function reportFailures(
+  ctx: OpsContext,
+  route: string,
+  context: string,
+  results: ReturnType<typeof check>[],
+) {
+  if (!ctx) return;
+  const seen = new Set<string>();
+  for (const result of results) {
+    for (const { id, message } of result.errors) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+      emitOpsEvent(ctx, {
+        kind: "friction",
+        category: "verifier_fail",
+        route,
+        context,
+        rule: id,
+        message,
+      });
+    }
+  }
+}
+
 const json = (v: unknown, status = 200) => Response.json(v, { status });
 const fail = (error: string, status = 400) => json({ error }, status);
 const hash = (v: string) => createHash("sha256").update(v).digest("hex");
@@ -61,7 +120,7 @@ const tools = [
   },
 ];
 type Stub = DurableObjectStub<import("./workspace").CbamWorkspaceDO>;
-async function mcp(body: string, db: Stub) {
+async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
   let m;
   try {
     m = JSON.parse(body);
@@ -96,10 +155,25 @@ async function mcp(body: string, db: Stub) {
   if (m.method === "ping") return ok({});
   if (m.method !== "tools/call") return error(-32601, "Method not found");
   const { name, arguments: a } = m.params || {};
+  const context = tools.some((t) => t.name === name) ? name : "unknown";
+  emitOpsEvent(ctx, {
+    kind: "funnel",
+    stage: "mcp_call",
+    route: "/mcp",
+    context,
+  });
   if (!a || typeof a !== "object" || Array.isArray(a))
     return error(-32602, "Missing arguments");
   const result = (v: any, isError = false) =>
-    ok({ content: [{ type: "text", text: JSON.stringify(v) }], isError });
+    ok({
+      content: [
+        {
+          type: "text",
+          text: JSON.stringify({ ...v, proUpgrade: proUpgrade(checkout) }),
+        },
+      ],
+      isError,
+    });
   if (name === tools[1].name)
     return result(
       {
@@ -112,11 +186,17 @@ async function mcp(body: string, db: Stub) {
     );
   if (name !== tools[0].name) return error(-32602, "Unknown tool");
   const report = compile(normalize(a));
+  reportFailures(ctx, "/mcp", context, report.results);
   if (report.xml && !(await db.reserve()))
-    return result("Monthly export limit reached", true);
+    return result({ error: "Monthly export limit reached" }, true);
   return result(report, !report.xml);
 }
-async function billing(request: Request, env: Bindings, raw: string) {
+async function billing(
+  request: Request,
+  env: Bindings,
+  raw: string,
+  ctx: OpsContext,
+) {
   if (!env.POLAR_WEBHOOK_SECRET) return fail("Webhook unavailable", 503);
   let event: any;
   try {
@@ -141,7 +221,19 @@ async function billing(request: Request, env: Bindings, raw: string) {
       event.type !== "subscription.revoked"
         ? Date.parse(d.current_period_end)
         : 0;
-    await env.CBAM_DO.getByName(ref).billing(d.id, time, until || 0);
+    const converted = await env.CBAM_DO.getByName(ref).billing(
+      d.id,
+      time,
+      until || 0,
+      d.status === "active",
+    );
+    if (converted)
+      emitOpsEvent(ctx, {
+        kind: "funnel",
+        stage: "checkout_paid",
+        route: "/api/webhooks/polar",
+        context: "subscription.active",
+      });
   }
   return json({ received: true });
 }
@@ -174,7 +266,13 @@ async function license(key: string, db: Stub) {
   await db.billing("license", now, until);
   return true;
 }
-async function route(req: Request, env: Bindings, workspace: string) {
+async function route(
+  req: Request,
+  env: Bindings,
+  workspace: string,
+  ctx: OpsContext,
+) {
+  const checkout = env.POLAR_CHECKOUT_URL + "?reference_id=" + workspace;
   const url = new URL(req.url),
     p = url.pathname,
     post = req.method === "POST";
@@ -196,12 +294,12 @@ async function route(req: Request, env: Bindings, workspace: string) {
     return fail("Too large", 413);
   const raw = post ? await req.text() : "";
   if (raw.length > 200000) return fail("Too large", 413);
-  if (post && p === "/api/webhooks/polar") return billing(req, env, raw);
+  if (post && p === "/api/webhooks/polar") return billing(req, env, raw, ctx);
   if (post && p === "/mcp") {
     const auth = req.headers.get("authorization");
     if (auth && !(await license(auth.replace(/^Bearer /i, ""), db)))
       return fail("Invalid Polar license", 401);
-    return mcp(raw, db);
+    return mcp(raw, db, checkout, ctx);
   }
   if (!post) {
     if (p === "/robots.txt")
@@ -239,12 +337,7 @@ async function route(req: Request, env: Bindings, workspace: string) {
       });
     if (Object.hasOwn(routes, p))
       return plain(
-        page(
-          p,
-          env.POLAR_CHECKOUT_URL + "?reference_id=" + workspace,
-          undefined,
-          url.origin === base,
-        ),
+        page(p, checkout, undefined, url.origin === base),
         "text/html",
       );
   }
@@ -364,6 +457,26 @@ async function route(req: Request, env: Bindings, workspace: string) {
           (await db.invite(rows[0])),
       });
     }
+    const preset =
+      rows.length === 1
+        ? samples.findIndex((s) => fields.every((k) => s[k] === rows[0][k]))
+        : -1;
+    const stage = preset >= 0 ? "sample_run" : "real_run";
+    const source = req.headers.get("x-cbam-source");
+    const pagePath = req.headers.get("x-cbam-page") || "";
+    const context = [
+      Object.hasOwn(routes, pagePath) ? pagePath : "api",
+      source === "auto" ||
+      source === "preset" ||
+      source === "import" ||
+      source === "edit"
+        ? source
+        : "direct",
+      preset >= 0 ? "sample-" + preset : "custom",
+      report.xml ? "pass" : "fail",
+    ].join(" ");
+    emitOpsEvent(ctx, { kind: "funnel", stage, route: p, context });
+    reportFailures(ctx, p, context, report.results);
     if (p === "/api/export" && report.xml) {
       if (!(await db.reserve()))
         return fail(
@@ -395,7 +508,17 @@ const handler = {
               req.headers.get("cf-connecting-ip"))
         : secret,
     );
-    const res = await route(req, env, id);
+    const res = await route(
+      req,
+      env,
+      id,
+      url.origin === base
+        ? {
+            execution: ctx,
+            userAgent: req.headers.get("user-agent") || "ClearCBAM",
+          }
+        : undefined,
+    );
     if (
       !cookie &&
       url.pathname !== "/mcp" &&

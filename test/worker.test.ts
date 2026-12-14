@@ -1,6 +1,9 @@
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { env, exports } from "cloudflare:workers";
-import { createExecutionContext } from "cloudflare:test";
+import {
+  createExecutionContext,
+  waitOnExecutionContext,
+} from "cloudflare:test";
 import { Webhook } from "standardwebhooks";
 import worker from "../src/index";
 import {
@@ -124,7 +127,7 @@ it("HMAC subscription, replay and revoke", async () => {
   const key = crypto.randomUUID(),
     ref = "b".repeat(64),
     db = env.CBAM_DO.getByName(ref);
-  const send = (status: string, time: number, valid = true) => {
+  const send = async (status: string, time: number, valid = true) => {
     const now = new Date();
     const body = JSON.stringify({
       type: "subscription.updated",
@@ -138,8 +141,9 @@ it("HMAC subscription, replay and revoke", async () => {
       },
     });
     const sig = new Webhook(key, { format: "raw" }).sign("event", now, body);
-    return worker.fetch(
-      new Request("https://unit.test/api/webhooks/polar", {
+    const ctx = createExecutionContext();
+    const response = await worker.fetch(
+      new Request("https://cbam.preps.in/api/webhooks/polar", {
         method: "POST",
         body,
         headers: {
@@ -148,17 +152,37 @@ it("HMAC subscription, replay and revoke", async () => {
           "webhook-signature": valid ? sig : "invalid",
         },
       }),
-      { ...env, POLAR_WEBHOOK_SECRET: key },
-      createExecutionContext(),
+      Object.assign({}, env, { SENTRY_DSN: "", POLAR_WEBHOOK_SECRET: key }),
+      ctx,
     );
+    await waitOnExecutionContext(ctx);
+    return response;
   };
-  const t = Date.now();
-  expect((await send("active", t, false)).status).toBe(401);
-  expect((await send("active", t)).status).toBe(200);
-  expect((await db.status()).pro).toBe(true);
-  await send("canceled", t + 1);
-  await send("active", t);
-  expect((await db.status()).pro).toBe(false);
+  const mock = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () => new Response(null, { status: 204 }));
+  try {
+    const t = Date.now();
+    expect((await send("active", t, false)).status).toBe(401);
+    await send("trialing", t - 1);
+    expect(mock).not.toHaveBeenCalled();
+    expect((await send("active", t)).status).toBe(200);
+    expect((await db.status()).pro).toBe(true);
+    await send("active", t + 1);
+    await send("canceled", t + 2);
+    await send("active", t);
+    expect((await db.status()).pro).toBe(false);
+    expect(mock).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(mock.mock.calls[0][1]?.body))).toEqual({
+      app: "clearcbam",
+      kind: "funnel",
+      stage: "checkout_paid",
+      route: "/api/webhooks/polar",
+      context: "subscription.active",
+    });
+  } finally {
+    mock.mockRestore();
+  }
 });
 it.each(["initialize", "tools/list", "tools/call"])(
   "MCP %s",
@@ -174,8 +198,12 @@ it.each(["initialize", "tools/list", "tools/call"])(
     });
     const body = await r.json<any>();
     expect(body.result).toBeDefined();
-    if (method === "tools/call")
+    if (method === "tools/call") {
       expect(body.result.content[0].text).toContain("QReport");
+      expect(JSON.parse(body.result.content[0].text).proUpgrade.price).toBe(
+        "$149/mo",
+      );
+    }
     if (method === "tools/list") expect(body.result.tools).toHaveLength(2);
   },
 );
@@ -204,4 +232,142 @@ it("blocks bad XML and emits no file on invalid rows", async () => {
   expect(
     (await (await post("/api/export", samples[2])).json<any>()).xml,
   ).toBeUndefined();
+});
+
+it.each([
+  ["/aluminum-cn-7604-cbam-calculator", 1],
+  ["/india-steel-cbam-emissions-template", 0],
+  ["/cement-fertilizer-cbam-validator", 3],
+  ["/cn-7318-fasteners-cbam-calculator", 0],
+] as const)("publishes %s with a passing preset", async (path, preset) => {
+  const url = "https://cbam.preps.in" + path;
+  const html = await (await get(path)).text();
+  expect(html).toContain(`rel="canonical" href="${url}"`);
+  expect(html).toContain(`data-start="${preset}"`);
+  expect(html).toContain(`data-i="${preset}"`);
+  expect(check(samples[preset]).errors).toEqual([]);
+  expect(html).not.toContain("ops.preps.in");
+  expect(await (await get("/sitemap.xml")).text()).toContain(
+    `<loc>${url}</loc>`,
+  );
+  expect(await (await get("/llms.txt")).text()).toContain(url);
+});
+
+it("offers the same Pro deliverables in the report and failed MCP result", async () => {
+  const html = await (await get("/")).text();
+  const checkout = html.match(/data-checkout="([^"]+)"/)?.[1];
+  expect(checkout).toMatch(
+    /^https:\/\/buy\.polar\.sh\/[^?]+\?reference_id=[a-f0-9]{64}$/,
+  );
+  expect(html).toContain(
+    `data-upgrade-cta="post-verify-report" href="${checkout}"`,
+  );
+  const { result } = await (
+    await post("/mcp", {
+      jsonrpc: "2.0",
+      method: "tools/call",
+      id: 3,
+      params: {
+        name: "verify_and_compile_cbam_declaration",
+        arguments: samples[2],
+      },
+    })
+  ).json<any>();
+  expect(result.isError).toBe(true);
+  const { proUpgrade } = JSON.parse(result.content[0].text);
+  expect(proUpgrade).toMatchObject({ plan: "ClearCBAM Pro", price: "$149/mo" });
+  expect(proUpgrade.checkoutUrl).toMatch(/\?reference_id=[a-f0-9]{64}$/);
+  expect(proUpgrade.deliverables).toEqual([
+    expect.stringContaining("2/month"),
+    expect.stringContaining("100 AI"),
+    expect.stringContaining("/supplier/:token"),
+    expect.stringContaining("https://cbam.preps.in/mcp"),
+  ]);
+  for (const item of proUpgrade.deliverables) expect(html).toContain(item);
+});
+
+it("sends live-only ops events without declaration fields or duplicate rule failures", async () => {
+  const events: unknown[] = [];
+  const mock = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async (url, init) => {
+      events.push([String(url), JSON.parse(String(init?.body))]);
+      return new Response(null, { status: 204 });
+    });
+  try {
+    const send = async (
+      path: string,
+      data: unknown,
+      origin = "https://cbam.preps.in",
+    ) => {
+      const ctx = createExecutionContext();
+      await worker.fetch(
+        new Request(origin + path, {
+          method: "POST",
+          body: JSON.stringify(data),
+        }),
+        Object.assign({}, env, { SENTRY_DSN: "" }),
+        ctx,
+      );
+      await waitOnExecutionContext(ctx);
+    };
+    await send("/api/verify", sample, "https://unit.test");
+    expect(events).toEqual([]);
+    await send("/api/verify", sample);
+    await send("/api/export", [samples[2], samples[2]]);
+    await send("/mcp", {
+      jsonrpc: "2.0",
+      id: 1,
+      method: "tools/call",
+      params: {
+        name: "lookup_cbam_cn_code_rules",
+        arguments: { cn: sample.cn },
+      },
+    });
+    const ingest = "https://ops.preps.in/v1/ingest";
+    const funnel = { app: "clearcbam", kind: "funnel" };
+    expect(events).toEqual([
+      [
+        ingest,
+        {
+          ...funnel,
+          stage: "sample_run",
+          route: "/api/verify",
+          context: "api direct sample-0 pass",
+        },
+      ],
+      [
+        ingest,
+        {
+          ...funnel,
+          stage: "real_run",
+          route: "/api/export",
+          context: "api direct custom fail",
+        },
+      ],
+      [
+        ingest,
+        {
+          app: "clearcbam",
+          kind: "friction",
+          category: "verifier_fail",
+          rule: "CBAM-18",
+          message: check(samples[2]).errors[0].message,
+          route: "/api/export",
+          context: "api direct custom fail",
+        },
+      ],
+      [
+        ingest,
+        {
+          ...funnel,
+          stage: "mcp_call",
+          route: "/mcp",
+          context: "lookup_cbam_cn_code_rules",
+        },
+      ],
+    ]);
+  } finally {
+    mock.mockRestore();
+  }
 });

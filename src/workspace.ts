@@ -22,10 +22,15 @@ export class CbamWorkspaceDO extends DurableObject<Env> {
   private set(k: string, v: string) {
     this.sql.exec("INSERT OR REPLACE INTO state VALUES (?,?)", k, v);
   }
-  billing(id: string, time: number, until: number) {
+  billing(id: string, time: number, until: number, active = false) {
     if (time <= Number(this.get("time" + id) || 0)) return;
     this.set("time" + id, String(time));
     this.set("paid" + id, String(until));
+    if (active && until > Date.now() && !this.get("converted" + id)) {
+      this.set("converted" + id, "1");
+      return true;
+    }
+    return false;
   }
   status() {
     const month = new Date().toISOString().slice(0, 7);

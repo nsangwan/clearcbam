@@ -1,16 +1,31 @@
 import { samples, type Row } from "./verifier";
-export const routes: Record<string, string[]> = {
+export const routes: Record<string, [string, string, number?]> = {
   "/": [
     "CBAM emissions verifier",
-    "Check embedded emissions against 22 rules, collect mill data and export draft XML.",
+    "EU importers can spot missing mill data and mismatched emissions before filing.",
   ],
   "/cn-7318-fasteners-cbam-calculator": [
     "CN 7318 fasteners CBAM calculator",
     "Check imported steel bolts, screws and nuts. Calculate embedded emissions per tonne using Indian mill data or your own records.",
   ],
+  "/aluminum-cn-7604-cbam-calculator": [
+    "CN 7604 aluminum CBAM calculator",
+    "Calculate embedded emissions for aluminum bars, rods and profiles. The Turkish example shows how 125 tCO₂e over 50 tonnes gives 2.5 tCO₂e per tonne.",
+    1,
+  ],
+  "/india-steel-cbam-emissions-template": [
+    "India steel mill CBAM emissions template",
+    "Start with Indian steel fasteners. Of 180 tCO₂e, up to 36 can be unverified under our 20% check. Try the broken record to see why 40 fails.",
+  ],
+  "/cement-fertilizer-cbam-validator": [
+    "EU CBAM cement & fertilizer verifier",
+    "Check cement (CN 2523) or fertilizer (CN 3102). Compare the mill’s reported intensity with direct, electricity and precursor emissions per tonne.",
+    3,
+  ],
   "/steel-aluminum-cbam-xml-generator": [
     "Steel & aluminum CBAM XML generator",
     "Turn steel and aluminum installation records into quarterly or annual XML drafts with an audit trail.",
+    1,
   ],
   "/cbam-xml-validator": [
     "CBAM XML validator",
@@ -69,13 +84,36 @@ const emissions =
     "precursorEmissions",
     "defaultEmissions",
   ]);
-function editor() {
-  return `<div class="samples"><b>Try a sample</b><button data-i="0">India · Steel fasteners</button><button data-i="1">Turkey · Aluminum profiles</button><button data-i="2">Invalid declaration</button></div>
+export function proUpgrade(checkoutUrl: string) {
+  return {
+    plan: "ClearCBAM Pro",
+    price: "$149/mo",
+    checkoutUrl,
+    deliverables: [
+      "Unlimited quarterly and annual CBAM XML draft exports (free tier: 2/month)",
+      "100 AI mill-sheet extraction attempts/month from supplier PDF text, CSVs and emails",
+      "Unlimited single-use Supplier Portal links (/supplier/:token) with locked mill certificates",
+      "Hosted Streamable HTTP MCP at https://cbam.preps.in/mcp",
+    ],
+  };
+}
+function editor(start: number, checkout: string) {
+  const pro = proUpgrade(checkout);
+  const labels = [
+    "India CN 7318 fasteners",
+    "Turkey CN 7604 aluminum",
+    "",
+    "CN 2523 cement",
+    "CN 3102 fertilizer",
+  ];
+  const presets = start === 3 ? [3, 4] : [0, 1];
+  return `<div class="samples" data-start="${start}">${presets.map((i) => `<button data-i="${i}">Load &amp; verify ${labels[i]} (PASS)</button>`).join("")}<button data-i="2">Load broken mill record (see 20% default rule failure)</button></div>
 <div class="layout"><section><div class="bar"><h2>Declaration</h2><button id="upload"><svg viewBox="0 0 24 24" width="17" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>Import data</button></div>
-<div id="import" hidden><label>CSV, JSON, ClearCBAM XML or mill text<textarea rows="6" id="raw"></textarea></label><input id="file" type="file" accept=".csv,.txt,.json,.xml"><label><input type="checkbox" id="ai"> Use Workers AI if parsing fails</label><button id="parse">Load records</button> <a href="/template.csv">CSV template</a><p id="issue"></p></div>
+<div id="import" hidden><label>CSV, JSON, ClearCBAM XML or mill text<textarea rows="6" id="raw"></textarea></label><input id="file" type="file" accept=".csv,.txt,.json,.xml"><label><input type="checkbox" id="ai"> Use Workers AI if parsing fails</label><button id="parse">Load &amp; verify records</button> <a href="/template.csv">CSV template</a><p id="issue"></p></div>
 <div id="pages"></div><form>${group("Importer & goods", ["eori", "period", "cn", "origin"])}${group("Installation", ["operator", "installation"])}${emissions}${group("Carbon price", ["carbonPaid", "proof"])}</form></section>
 <aside><section class="report"><div class="bar"><h2>Verification</h2><span id="status" role="status">Checking…</span></div><div id="result"></div>
-<div class="actions"><button class="primary" id="export">Compile XML <span>↓</span></button><div id="files"></div><small id="quota"></small></div></section>
+<div class="actions"><button class="primary" id="export">Compile XML <span>↓</span></button><div id="files"></div><small id="quota"></small></div>
+<div id="pro" hidden><h3>${pro.plan} · ${pro.price}</h3><ul>${pro.deliverables.map((item) => `<li>${item}</li>`).join("")}</ul><a class="button upgrade" data-upgrade-cta="post-verify-report" href="${checkout}">Upgrade with Polar ↗</a></div></section>
 <section id="supplier"><h2>Supplier portal</h2><p>Request production data directly from this mill. No supplier account required.</p><button id="invite">Generate supplier link <span>↗</span></button><div id="link"></div><div id="certs"></div></section></aside></div>`;
 }
 const disclaimer =
@@ -91,16 +129,30 @@ export function page(
     "Enter production data for this installation. Submission locks your record for the importer.",
   ];
   const info: Record<string, string> = {
-    "/pricing": `<div class="grid"><section><h2>Free</h2><h3>$0</h3><p>2 declaration exports per month, unlimited manual checks, supplier links and 2 AI attempts.</p><a class="button" href="/">Open verifier</a></section><section><h2>ClearCBAM Pro</h2><h3>$149 / month</h3><p>Unlimited declaration exports and 100 AI attempts per month in this browser workspace.</p><a class="primary button" href="${checkout}">Subscribe with Polar ↗</a><p>Already paid? Validate your Polar license for 24 hours of access in this browser.</p><label>Pro license key<input id="key" type="password" autocomplete="off" placeholder="CBAM…"></label><button id="activate">Validate license</button><p id="activation" role="status"></p></section></div>`,
+    "/pricing": `<div class="grid"><section><h2>Free</h2><h3>$0</h3><p>2 declaration exports per month, unlimited manual checks, supplier links and 2 AI attempts.</p><a class="button" href="/">Open verifier</a></section><section><h2>ClearCBAM Pro</h2><h3>$149 / month</h3><p>Unlimited declaration exports and 100 AI attempts per month in this browser workspace.</p><a class="primary button" data-upgrade-cta="pricing" href="${checkout}">Subscribe with Polar ↗</a><p>Already paid? Validate your Polar license for 24 hours of access in this browser.</p><label>Pro license key<input id="key" type="password" autocomplete="off" placeholder="CBAM…"></label><button id="activate">Validate license</button><p id="activation" role="status"></p></section></div>`,
     "/docs": `<article><h2>Import a declaration</h2><p>Start with a sample or <a href="/template.csv">download the CSV template</a>. Use the same keys for JSON or one key: value per line. Group up to 100 records by EORI, reporting period and quantity unit. Choose Import data to open a file or paste text. Review extracted fields before exporting.</p><h2>Check the calculation</h2><p>Add direct tCO₂e, electricity MWh × grid factor and precursor tCO₂e. Divide by net tonnes (MWh for electricity). Reported SEE may differ by up to 0.001. Fuel is contextual. Supply direct emissions separately. Defaults are a subset of precursor emissions. Enter net carbon paid in EUR and reference supporting proof. No deduction is calculated.</p><p>This gross calculation includes indirect emissions even where only direct emissions count for surrender. EORI checks cover format, not registration. CN codes use the Commission’s February 2026 benchmark workbook plus electricity. Check product-specific exclusions separately.</p><h2>Collect mill data</h2><p>Generate a single-use link valid for seven days. Share it privately with the operator. Refresh this browser to load submitted records from Supplier portal. Anyone with the link can submit.</p><h2>Connect an MCP client</h2><p>Use Streamable HTTP at <code>https://cbam.preps.in/mcp</code>. Call <code>lookup_cbam_cn_code_rules</code> with cn or <code>verify_and_compile_cbam_declaration</code> with a template row. Anonymous MCP exports share an IP quota. For Pro, send the Polar license as a Bearer token.</p></article>`,
     "/privacy":
-      '<article><h2>Workspace data</h2><p>A browser cookie controls your workspace. Clearing it loses access. Verification sends records to Cloudflare Workers. Optional AI sends text to Workers AI. We store supplier invitations, certificates, usage and subscription status in Cloudflare SQLite Durable Objects. Expired unused links are cleared on subsequent invitations. Locked records persist until deletion is requested.</p><p>Polar processes checkout and validates license keys. We do not store the raw key. Sentry receives diagnostics and PiStack collects page analytics. Avoid personal data and use references for evidence. For deletion requests contact the <a href="https://github.com/nsangwan">maintainer</a> privately.</p></article>',
+      '<article><h2>Workspace data</h2><p>A browser cookie controls your workspace. Clearing it loses access. Verification sends records to Cloudflare Workers. Optional AI sends text to Workers AI. We store supplier invitations, certificates, usage and subscription status in Cloudflare SQLite Durable Objects. Expired unused links are cleared on subsequent invitations. Locked records persist until deletion is requested.</p><p>Polar processes checkout and validates license keys. We do not store the raw key. Sentry receives diagnostics and PiStack counts page views, tool runs, failed rule IDs and messages, upgrade clicks and subscription activations. These events exclude mill records and workspace references. Avoid personal data and use references for evidence. For deletion requests contact the <a href="https://github.com/nsangwan">maintainer</a> privately.</p></article>',
     "/terms":
       "<article><h2>Review before filing</h2><p>Use only records you are authorized to process. You remain responsible for evidence, classification, accredited verification and registry submission. We provide arithmetic checks and draft files without a guarantee of acceptance. Pro renews monthly at $149 through Polar until canceled. Manage cancellation in the Polar customer portal.</p></article>",
   };
+  const diagnostic = !mill && !info[p];
+  const guidance = diagnostic
+    ? `
+    <p>Choose a sample or use <strong>Import data</strong> to paste mill CSV, JSON or ClearCBAM XML. See totals and fixes before preparing quarterly or annual drafts for CBAM Registry filing.</p>
+    <p class="checks">22 deterministic EU CBAM definitive-phase rules check CN codes, specific embedded emissions (SEE), EORI format and our 20% cap on unverified defaults.</p>
+    ${p === "/india-steel-cbam-emissions-template" ? '<a href="/template.csv">Download the steel mill CSV template ↓</a>' : ""}`
+    : "";
+  const related = diagnostic
+    ? `<div class="related">${Object.keys(routes)
+        .filter((path) => path !== p && path !== "/" && !info[path])
+        .map((path) => `<a href="${path}">${routes[path][0]}</a>`)
+        .join("")}</div>`
+    : "";
   const content = mill
     ? `<section><h2 id="mill"></h2><form>${emissions}<button class="primary">Verify & lock certificate</button><p id="message" role="status"></p></form><p>Verified with ClearCBAM by PiStack</p></section>`
-    : (info[p] ?? editor());
+    : (info[p] ?? editor(routes[p][2] ?? 0, checkout));
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} | ClearCBAM by PiStack</title><meta name="description" content="${desc}">${mill ? '<meta name="robots" content="noindex">' : '<link rel="canonical" href="https://cbam.preps.in' + p + '">' + (live ? '<script defer src="/metrics.js"></script><script defer src="https://ops.preps.in/beacon.js" data-app="clearcbam"></script>' : "")}<link rel="icon" href="/favicon.png"><link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script></head>
-<body data-record="${encodeURIComponent(JSON.stringify(mill || samples))}"><header><nav><a class="brand" href="/"><img src="/logo.png" alt="">ClearCBAM</a><a href="/">Verifier</a><a href="/docs">Docs</a><a href="/pricing">Pricing</a><a class="upgrade" href="/pricing">Get Pro ↗</a></nav></header><main class="${mill || info[p] ? "short" : ""}"><div class="hero"><div><h1>${title}</h1><p>${desc}</p></div><img src="/mill.svg" alt=""></div>${content}<p class="note">${disclaimer}</p></main><footer><b>ClearCBAM by PiStack</b><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/docs">MCP docs</a></footer></body></html>`;
+<body data-checkout="${checkout}" data-record="${encodeURIComponent(JSON.stringify(mill || samples))}"><header><nav><a class="brand" href="/"><img src="/logo.png" alt="">ClearCBAM</a><a href="/">Verifier</a><a href="/docs">Docs</a><a href="/pricing">Pricing</a><a class="upgrade" href="/pricing">Get Pro ↗</a></nav></header><main class="${mill || info[p] ? "short" : ""}"><div class="hero"><div><h1>${title}</h1><p>${desc}</p>${guidance}</div><img src="/mill.svg" alt=""></div>
+${content}${related}<p class="note">${disclaimer}</p></main><footer><b>ClearCBAM by PiStack</b><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/docs">MCP docs</a></footer></body></html>`;
 }

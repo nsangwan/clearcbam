@@ -1,13 +1,42 @@
 const $ = (s) => document.querySelector(s),
   form = $("form"),
   record = JSON.parse(decodeURIComponent(document.body.dataset.record));
-async function api(path, data) {
+if (location.origin === "https://cbam.preps.in" && !$("#mill")) {
+  document.addEventListener("click", (event) => {
+    const cta = event.target.closest(
+      '[data-upgrade-cta], .upgrade, a[href^="https://buy.polar.sh/"]',
+    );
+    if (!cta) return;
+    const url = "https://ops.preps.in/v1/beacon";
+    const body = JSON.stringify({
+      app: "clearcbam",
+      kind: "funnel",
+      stage: "upgrade_click",
+      route: location.pathname,
+      context: cta.dataset.upgradeCta || "navigation",
+    });
+    if (!navigator.sendBeacon?.(url, body))
+      fetch(url, {
+        method: "POST",
+        body,
+        keepalive: true,
+        credentials: "omit",
+      }).catch(() => {});
+  });
+}
+async function api(path, data, source) {
   const r = await fetch(
     path,
     data
       ? {
           method: "POST",
-          headers: { "content-type": "application/json" },
+          headers: {
+            "content-type": "application/json",
+            ...(source && {
+              "x-cbam-source": source,
+              "x-cbam-page": location.pathname,
+            }),
+          },
           body: JSON.stringify(data),
         }
       : {},
@@ -57,15 +86,19 @@ function editor() {
   let rows = [],
     index = 0,
     revision = 0,
+    source = "auto",
+    pro = false,
     timer,
     files = [];
   const result = $("#result"),
     status = $("#status"),
     download = $("#export");
-  function load(list, i = 0, sample = -1) {
+  function load(list, i = 0, sample = -1, origin = "import") {
+    source = origin;
     rows = list;
     index = i;
-    document.querySelectorAll("[data-i]").forEach((b, j) => {
+    document.querySelectorAll("[data-i]").forEach((b) => {
+      const j = Number(b.dataset.i);
       b.classList.toggle("selected", j === sample);
       b.setAttribute("aria-pressed", j === sample);
     });
@@ -96,6 +129,7 @@ function editor() {
     const id = ++revision;
     clearTimeout(timer);
     download.disabled = true;
+    $("#pro").hidden = true;
     status.textContent = "Checking…";
     status.className = "";
     $("#files").replaceChildren();
@@ -104,9 +138,10 @@ function editor() {
     files = [];
     timer = setTimeout(async () => {
       try {
-        const data = await api("/api/verify", rows);
+        const data = await api("/api/verify", rows, source);
         if (id !== revision) return;
         result.replaceChildren();
+        $("#pro").hidden = pro;
         const errors = data.results.flatMap((r, i) =>
           r.errors.map(
             (e) =>
@@ -177,17 +212,24 @@ function editor() {
   }
   form.onsubmit = (e) => e.preventDefault();
   form.oninput = () => {
+    source = "edit";
     document.querySelectorAll(".selected").forEach((x) => {
       x.classList.remove("selected");
       x.setAttribute("aria-pressed", "false");
     });
     refresh();
   };
-  document
-    .querySelectorAll("[data-i]")
-    .forEach((btn, i) => (btn.onclick = () => load([record[i]], 0, i)));
-  const start = location.pathname.startsWith("/steel") ? 1 : 0;
-  load([record[start]], 0, start);
+  $("#pro a").href = document.body.dataset.checkout;
+  document.querySelectorAll("[data-i]").forEach((btn) => {
+    const i = Number(btn.dataset.i);
+    btn.onclick = () => {
+      load([record[i]], 0, i, "preset");
+      if (matchMedia("(max-width: 850px)").matches)
+        $(".report").scrollIntoView();
+    };
+  });
+  const start = Number($(".samples").dataset.start);
+  load([record[start]], 0, start, "auto");
   const panel = $("#import");
   $("#upload").onclick = () => {
     panel.hidden = !panel.hidden;
@@ -213,6 +255,8 @@ function editor() {
   };
   async function workspace() {
     const w = await api("/api/workspace");
+    pro = w.pro;
+    if (pro) $("#pro").hidden = true;
     $("#quota").textContent = w.pro
       ? "Pro · Unlimited exports"
       : Math.max(0, 2 - w.used) + " of 2 free exports left this month";
@@ -234,7 +278,11 @@ function editor() {
     const id = revision;
     download.disabled = true;
     try {
-      const { xml, csv, ...audit } = await api("/api/export", rows);
+      const { xml, csv, ...audit } = await api(
+        "/api/export",
+        rows,
+        source === "auto" ? "preset" : source,
+      );
       if (id !== revision) return;
       if (!xml) throw Error("Check the declaration first.");
       for (const [ext, body] of [

@@ -77,7 +77,25 @@ export const samples = [
     direct: "65",
     see: "2.5",
   },
-  { ...sample, origin: "DE", defaultEmissions: "40" },
+  { ...sample, defaultEmissions: "40" },
+  {
+    ...sample,
+    cn: "25232900",
+    origin: "TR",
+    operator: "Mersin Cement",
+    installation: "TR-ME-021",
+    direct: "35",
+    electricity: "10",
+    see: "0.8",
+  },
+  {
+    ...sample,
+    cn: "31021012",
+    operator: "Gujarat Urea",
+    installation: "IN-GJ-017",
+    direct: "140",
+    see: "2",
+  },
 ];
 const numeric = (s: string) => /^\d{1,10}(\.\d{1,9})?$/.test(s);
 const dec = (s: string) => new D(numeric(s) ? s : 0);
