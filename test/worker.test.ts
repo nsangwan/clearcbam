@@ -180,40 +180,118 @@ it("limits exports and AI", async () => {
       await Promise.all([db.reserve(ai), db.reserve(ai), db.reserve(ai)]),
     ).toEqual([true, true, false]);
 });
+const proProduct = "84887905-9d86-48a0-b220-ac946a31dc88";
+async function sendPolar(
+  key: string,
+  signer: Webhook,
+  event: object,
+  valid = true,
+) {
+  const now = new Date();
+  const body = JSON.stringify(event);
+  const sig = signer.sign("event", now, body);
+  const ctx = createExecutionContext();
+  const response = await worker.fetch(
+    new Request("https://cbam.pistacks.com/api/webhooks/polar", {
+      method: "POST",
+      body,
+      headers: {
+        "webhook-id": "event",
+        "webhook-timestamp": String(Math.floor(+now / 1000)),
+        "webhook-signature": valid ? sig : "invalid",
+      },
+    }),
+    Object.assign({}, env, { SENTRY_DSN: "", POLAR_WEBHOOK_SECRET: key }),
+    ctx,
+  );
+  await waitOnExecutionContext(ctx);
+  return response;
+}
+
+it.each([
+  ["subscription.active", true],
+  ["order.paid", true],
+  ["subscription.created", false],
+  ["order.created", false],
+] as const)("accepts a standard Checkout Link %s", async (type, paid) => {
+  const key = "whsec_" + btoa(crypto.randomUUID());
+  const mock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  try {
+    const response = await sendPolar(key, new Webhook(key), {
+      type,
+      data: { product_id: proProduct },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({
+      received: true,
+      mode: "license_key_activation",
+    });
+    expect(mock).toHaveBeenCalledTimes(paid ? 1 : 0);
+    if (paid) {
+      const [url, init] = mock.mock.calls[0];
+      expect(url).toBe("https://ops.pistacks.com/v1/ingest");
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        stage: "checkout_paid",
+        context: type,
+      });
+    }
+  } finally {
+    mock.mockRestore();
+  }
+});
+
+it("accepts raw Polar signatures and ignores other products", async () => {
+  const key = "polar_whs_" + crypto.randomUUID();
+  const mock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  try {
+    const response = await sendPolar(key, new Webhook(key, { format: "raw" }), {
+      type: "subscription.active",
+      data: { product_id: "other" },
+    });
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ received: true });
+    expect(mock).not.toHaveBeenCalled();
+  } finally {
+    mock.mockRestore();
+  }
+});
+
+it("falls back to raw for base64-looking secrets and rejects malformed references", async () => {
+  const key = btoa(crypto.randomUUID());
+  const response = await sendPolar(key, new Webhook(key, { format: "raw" }), {
+    type: "subscription.updated",
+    timestamp: new Date().toISOString(),
+    data: {
+      id: "sub",
+      product_id: proProduct,
+      metadata: { reference_id: "invalid" },
+    },
+  });
+  expect(response.status).toBe(400);
+  expect(await response.json()).toEqual({ error: "Missing billing reference" });
+});
+
 it("HMAC subscription, replay and revoke", async () => {
   const key = crypto.randomUUID(),
     ref = "b".repeat(64),
     db = env.CBAM_DO.getByName(ref);
   const send = async (status: string, time: number, valid = true) => {
-    const now = new Date();
-    const body = JSON.stringify({
-      type: "subscription.updated",
-      timestamp: new Date(time).toISOString(),
-      data: {
-        id: "sub",
-        metadata: { reference_id: ref },
-        status,
-        current_period_end: new Date(time + 86400000).toISOString(),
-        product_id: "84887905-9d86-48a0-b220-ac946a31dc88",
-      },
-    });
-    const sig = new Webhook(key, { format: "raw" }).sign("event", now, body);
-    const ctx = createExecutionContext();
-    const response = await worker.fetch(
-      new Request("https://cbam.pistacks.com/api/webhooks/polar", {
-        method: "POST",
-        body,
-        headers: {
-          "webhook-id": "event",
-          "webhook-timestamp": String(Math.floor(+now / 1000)),
-          "webhook-signature": valid ? sig : "invalid",
+    return sendPolar(
+      key,
+      new Webhook(key, { format: "raw" }),
+      {
+        type: "subscription.updated",
+        timestamp: new Date(time).toISOString(),
+        data: {
+          id: "sub",
+          metadata: { reference_id: ref },
+          status,
+          current_period_end: new Date(time + 86400000).toISOString(),
+          product_id: proProduct,
         },
-      }),
-      Object.assign({}, env, { SENTRY_DSN: "", POLAR_WEBHOOK_SECRET: key }),
-      ctx,
+      },
+      valid,
     );
-    await waitOnExecutionContext(ctx);
-    return response;
   };
   const mock = vi
     .spyOn(globalThis, "fetch")

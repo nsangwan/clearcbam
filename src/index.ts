@@ -198,22 +198,40 @@ async function billing(
   raw: string,
   ctx: OpsContext,
 ) {
-  if (!env.POLAR_WEBHOOK_SECRET) return fail("Webhook unavailable", 503);
+  const secret = env.POLAR_WEBHOOK_SECRET;
+  if (!secret) return fail("Webhook unavailable", 503);
+  const headers = Object.fromEntries(request.headers);
   let event: any;
   try {
-    event = new Webhook(env.POLAR_WEBHOOK_SECRET, { format: "raw" }).verify(
-      raw,
-      Object.fromEntries(request.headers),
-    );
+    event = new Webhook(secret).verify(raw, headers);
   } catch {
-    return fail("Invalid signature", 401);
+    try {
+      event = new Webhook(secret, { format: "raw" }).verify(raw, headers);
+    } catch {
+      return fail("Invalid signature", 401);
+    }
   }
   const d = event.data,
     ref = d?.metadata?.reference_id;
-  if (
-    event.type?.startsWith("subscription.") &&
-    d?.product_id === "84887905-9d86-48a0-b220-ac946a31dc88"
-  ) {
+  if (d?.product_id !== "84887905-9d86-48a0-b220-ac946a31dc88")
+    return json({ received: true });
+
+  const isSubscription = event.type?.startsWith("subscription.");
+  const checkoutPaid = (context: string) =>
+    emitOpsEvent(ctx, {
+      kind: "funnel",
+      stage: "checkout_paid",
+      route: "/api/webhooks/polar",
+      context,
+    });
+
+  if (ref == null && (isSubscription || event.type?.startsWith("order."))) {
+    if (event.type === "subscription.active" || event.type === "order.paid")
+      checkoutPaid(event.type);
+    return json({ received: true, mode: "license_key_activation" });
+  }
+
+  if (isSubscription) {
     const time = Date.parse(event.timestamp);
     if (!/^[a-f0-9]{64}$/.test(ref) || !d.id || !Number.isFinite(time))
       return fail("Missing billing reference");
@@ -228,13 +246,7 @@ async function billing(
       until || 0,
       d.status === "active",
     );
-    if (converted)
-      emitOpsEvent(ctx, {
-        kind: "funnel",
-        stage: "checkout_paid",
-        route: "/api/webhooks/polar",
-        context: "subscription.active",
-      });
+    if (converted) checkoutPaid("subscription.active");
   }
   return json({ received: true });
 }
