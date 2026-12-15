@@ -4,7 +4,7 @@ const $ = (s) => document.querySelector(s),
 if (location.origin === "https://cbam.pistacks.com" && !$("#mill")) {
   document.addEventListener("click", (event) => {
     const cta = event.target.closest(
-      '[data-upgrade-cta], .upgrade, a[href^="https://buy.polar.sh/"]',
+      '[data-upgrade-cta], [data-ops-upgrade], .upgrade, a[href*="buy.polar.sh"], a[href*="/pricing"]',
     );
     if (!cta) return;
     const url = "https://ops.pistacks.com/v1/beacon";
@@ -13,15 +13,20 @@ if (location.origin === "https://cbam.pistacks.com" && !$("#mill")) {
       kind: "funnel",
       stage: "upgrade_click",
       route: location.pathname,
-      context: cta.dataset.upgradeCta || "navigation",
+      context: cta.dataset.upgradeCta || cta.dataset.opsUpgrade || "navigation",
+      isInternal:
+        navigator.webdriver === true ||
+        new URLSearchParams(location.search).get("internal") === "1",
     });
     if (!navigator.sendBeacon?.(url, body))
       fetch(url, {
         method: "POST",
         body,
+        mode: "cors",
+        headers: { "Content-Type": "text/plain" },
         keepalive: true,
         credentials: "omit",
-      }).catch(() => {});
+      }).catch(() => console.warn("Upgrade tracking failed"));
   });
 }
 async function api(path, data, source) {
@@ -302,6 +307,7 @@ function editor() {
         if (id === revision) {
           status.textContent = "Review";
           result.textContent = e.message;
+          $("#pro").hidden = pro;
         }
       }
     }, 200);
@@ -353,6 +359,7 @@ function editor() {
     const w = await api("/api/workspace");
     pro = w.pro;
     if (pro) $("#pro").hidden = true;
+    $("#batchPro").hidden = pro;
     $("#quota").textContent = w.pro
       ? "Pro · Unlimited exports"
       : Math.max(0, 2 - w.used) + " of 2 free exports left this month";
@@ -393,7 +400,9 @@ function editor() {
       }
       workspace();
     } catch (e) {
-      $("#files").textContent = e.message;
+      if (id === revision) $("#files").textContent = e.message;
+    } finally {
+      if (id === revision) $("#pro").hidden = pro;
     }
   };
   $("#invite").onclick = async () => {

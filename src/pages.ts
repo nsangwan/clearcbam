@@ -103,6 +103,10 @@ export function proUpgrade(checkoutUrl: string) {
 }
 function editor(start: number, checkout: string) {
   const pro = proUpgrade(checkout);
+  const offer = (batch: boolean) => `<h3>${pro.plan} · ${pro.price}</h3>
+<p>Prepare batch CSV declarations, collect mill data through supplier portals and get unlimited EU CBAM XML exports.</p>
+<a class="button ${batch ? "primary" : "upgrade"}" ${batch ? 'data-ops-upgrade="batch-verify" ' : ""}data-upgrade-cta="post_run_pro" href="${checkout}">Upgrade with Polar ↗</a>
+<details><summary>All Pro features</summary><ul>${pro.deliverables.map((item) => `<li>${item}</li>`).join("")}</ul></details>`;
   const labels = [
     "India CN 7318 fasteners",
     "Turkey CN 7604 aluminum",
@@ -119,16 +123,14 @@ function editor(start: number, checkout: string) {
 <label>Or paste CSV with headers<textarea id="batchText" rows="5" spellcheck="false" placeholder="eori,period,origin,cn,installation,operator,…"></textarea></label>
 <button class="primary" id="batchRun">Verify batch</button><p id="batchStatus" role="status"></p></section>
 <div id="batchReport" hidden><section id="batchResults"></section>
-<section><h2>${pro.plan} · ${pro.price}</h2><p>Group corrected rows by importer, period and unit in Declaration to compile XML drafts.</p>
-<ul>${pro.deliverables.map((item) => `<li>${item}</li>`).join("")}</ul>
-<a class="button primary" data-ops-upgrade="batch-verify" data-upgrade-cta="batch-verify" href="${checkout}">Upgrade with Polar ↗</a></section></div></div>
+<section id="batchPro"><p>Group corrected rows by importer, period and unit in Declaration to compile XML drafts.</p>${offer(true)}</section></div></div>
 <div id="singlePanel"><div class="samples" data-start="${start}">${presets.map((i) => `<button data-i="${i}">Load &amp; verify ${labels[i]} (PASS)</button>`).join("")}<button data-i="2">Load broken mill record (see 20% default rule failure)</button></div>
 <div class="layout"><section><div class="bar"><h2>Declaration</h2><button id="upload"><svg viewBox="0 0 24 24" width="17" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>Import data</button></div>
 <div id="import" hidden><label>CSV, JSON, ClearCBAM XML or mill text<textarea rows="6" id="raw"></textarea></label><input id="file" type="file" accept=".csv,.txt,.json,.xml"><label><input type="checkbox" id="ai"> Use Workers AI if parsing fails</label><button id="parse">Load &amp; verify records</button> <a href="/template.csv">CSV template</a><p id="issue"></p></div>
 <div id="pages"></div><form>${group("Importer & goods", ["eori", "period", "cn", "origin"])}${group("Installation", ["operator", "installation"])}${emissions}${group("Carbon price", ["carbonPaid", "proof"])}</form></section>
 <aside><section class="report"><div class="bar"><h2>Verification</h2><span id="status" role="status">Checking…</span></div><div id="result"></div>
 <div class="actions"><button class="primary" id="export">Compile XML <span>↓</span></button><div id="files"></div><small id="quota"></small></div>
-<div id="pro" hidden><h3>${pro.plan} · ${pro.price}</h3><ul>${pro.deliverables.map((item) => `<li>${item}</li>`).join("")}</ul><a class="button upgrade" data-upgrade-cta="post-verify-report" href="${checkout}">Upgrade with Polar ↗</a></div></section>
+<div id="pro" hidden>${offer(false)}</div></section>
 <section id="supplier"><h2>Supplier portal</h2><p>Request production data directly from this mill. No supplier account required.</p><button id="invite">Generate supplier link <span>↗</span></button><div id="link"></div><div id="certs"></div></section></aside></div></div>`;
 }
 const disclaimer =

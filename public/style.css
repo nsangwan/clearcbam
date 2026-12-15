@@ -478,12 +478,20 @@ footer b {
 #pro li + li {
   margin-top: 6px;
 }
+#batchPro h3,
 #pro h3 {
   font-size: 21px;
   letter-spacing: -0.5px;
 }
 #result:has(.error) {
   min-height: auto;
+}
+[data-upgrade-cta="post_run_pro"] {
+  margin-block: 12px;
+}
+#pro summary,
+#batchPro summary {
+  cursor: pointer;
 }
 #pro .upgrade {
   display: flex;

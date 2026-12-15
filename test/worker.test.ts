@@ -394,9 +394,16 @@ it("offers the same Pro deliverables in the report and failed MCP result", async
   expect(checkout).toMatch(
     /^https:\/\/buy\.polar\.sh\/[^?]+\?reference_id=[a-f0-9]{64}$/,
   );
-  expect(html).toContain(
-    `data-upgrade-cta="post-verify-report" href="${checkout}"`,
-  );
+  for (const id of ["pro", "batchPro"]) {
+    const offer = html.split(`id="${id}"`)[1].split("</section>")[0];
+    expect(offer).toContain(
+      `data-upgrade-cta="post_run_pro" href="${checkout}"`,
+    );
+    expect(offer).toContain("ClearCBAM Pro · $149/mo");
+    expect(offer).toContain("batch CSV declarations");
+    expect(offer).toContain("supplier portals");
+    expect(offer).toContain("unlimited EU CBAM XML exports");
+  }
   const { result } = await (
     await post("/mcp", {
       jsonrpc: "2.0",
