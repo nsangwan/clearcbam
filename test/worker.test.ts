@@ -45,11 +45,15 @@ it.each(["GET", "HEAD"])(
 it("keeps registry and MCP discovery in sync", async () => {
   const url = primary + "/mcp";
   expect(registry.websiteUrl).toBe(primary);
-  expect(registry.version).toBe("1.0.1");
+  expect(registry.version).toBe("1.0.2");
+  expect(registry.icons).toEqual([
+    { src: primary + "/logo.png", mimeType: "image/png", sizes: ["512x512"] },
+  ]);
   expect(registry.description.length).toBeLessThanOrEqual(100);
   expect(registry.remotes).toContainEqual({ type: "streamable-http", url });
   expect(await (await get("/.well-known/mcp.json")).json()).toMatchObject({
     version: registry.version,
+    icons: registry.icons,
     url,
   });
 });
@@ -339,7 +343,31 @@ it.each(["initialize", "tools/list", "tools/call"])(
         "$149/mo",
       );
     }
-    if (method === "tools/list") expect(body.result.tools).toHaveLength(2);
+    if (method === "tools/list") {
+      const { tools } = body.result;
+      expect(tools.map((tool: { name: string }) => tool.name).sort()).toEqual([
+        "lookup_cbam_cn_code_rules",
+        "verify_and_compile_cbam_declaration",
+      ]);
+      for (const tool of tools) {
+        const lookup = tool.name === "lookup_cbam_cn_code_rules";
+        expect(tool.title).toMatch(/\S/);
+        expect(tool.annotations).toEqual({
+          title: tool.title,
+          readOnlyHint: lookup,
+          destructiveHint: false,
+          idempotentHint: lookup,
+          openWorldHint: false,
+        });
+        const properties = tool.inputSchema.properties;
+        expect(Object.keys(properties).sort()).toEqual(
+          lookup ? ["cn"] : [...fields].sort(),
+        );
+        for (const key of Object.keys(properties)) {
+          expect(properties[key].description, key).toMatch(/\S/);
+        }
+      }
+    }
   },
 );
 it("MCP lookup", async () =>

@@ -3,7 +3,14 @@
   "name": "io.github.nsangwan/clearcbam",
   "title": "ClearCBAM",
   "description": "Check EU CBAM emissions, look up CN codes and compile XML drafts for importer review.",
-  "version": "1.0.1",
+  "version": "1.0.2",
+  "icons": [
+    {
+      "src": "https://cbam.pistacks.com/logo.png",
+      "mimeType": "image/png",
+      "sizes": ["512x512"]
+    }
+  ],
   "websiteUrl": "https://cbam.pistacks.com",
   "repository": {
     "url": "https://github.com/nsangwan/clearcbam",

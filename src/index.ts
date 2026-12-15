@@ -1,4 +1,5 @@
 export { CbamWorkspaceDO } from "./workspace";
+import registry from "../server.json";
 import * as Sentry from "@sentry/cloudflare";
 import { createHash, randomBytes } from "node:crypto";
 import { Webhook } from "standardwebhooks";
@@ -81,18 +82,65 @@ const fail = (error: string, status = 400) => json({ error }, status);
 const hash = (v: string) => createHash("sha256").update(v).digest("hex");
 const manifest = {
   name: "ClearCBAM",
-  version: "1.0.1",
+  version: registry.version,
+  icons: registry.icons,
   transport: "streamable-http",
   url: base + "/mcp",
 };
+const decimalFormat =
+  "Use up to 10 integer digits and optionally a decimal point followed by 1–9 digits.";
+const descriptions: Record<keyof Row, string> = {
+  eori: "Importer EORI with a two-letter EU or XI prefix followed by 3–15 uppercase letters or digits.",
+  period:
+    "Reporting year from 2026 to 2099 (YYYY) or quarter (YYYY-Q1 through YYYY-Q4).",
+  origin:
+    "Country of production as an uppercase ISO 3166-1 alpha-2 code. EU and exempt origins are flagged.",
+  cn: "Eight-digit Combined Nomenclature commodity code without spaces. Preserve leading zeros.",
+  installation:
+    "Production installation ID as plain text, up to 180 characters.",
+  operator:
+    "Name of the installation operator as plain text, up to 180 characters.",
+  mass: `Positive net mass in tonnes, or MWh for electricity (CN 27160000). ${decimalFormat}`,
+  direct: `Direct production emissions in tCO2e, excluding electricity and precursors. ${decimalFormat}`,
+  fuel: `Fuel energy consumed in MWh. Defaults to zero. ${decimalFormat}`,
+  electricity: `Electricity consumed in production in MWh. ${decimalFormat}`,
+  gridFactor: `Grid emissions factor in tCO2e/MWh used to calculate indirect emissions. ${decimalFormat}`,
+  precursorMass: `Precursor inputs in tonnes. Defaults to zero and must be positive when precursor emissions are positive. ${decimalFormat}`,
+  precursorEmissions: `Total precursor emissions in tCO2e including defaults. Defaults to zero. ${decimalFormat}`,
+  defaultEmissions: `Unverified portion of precursorEmissions in tCO2e. Defaults to zero and cannot exceed precursorEmissions. ${decimalFormat}`,
+  carbonPaid: `Total foreign carbon payment in EUR. Defaults to zero. Positive payments require proof. ${decimalFormat}`,
+  proof:
+    "Carbon payment evidence reference as plain text, up to 180 characters. Required when carbonPaid is positive.",
+  see: `Reported specific embedded emissions in tCO2e per tonne, or tCO2e/MWh for electricity. Omit to skip the intensity comparison. ${decimalFormat}`,
+};
 const props = Object.fromEntries(
-  fields.map((k) => [k, { type: "string", examples: [sample[k]] }]),
+  fields.map((k) => {
+    const example = k === "proof" ? "RECEIPT-2026-042" : sample[k];
+    return [
+      k,
+      {
+        type: "string",
+        description: `${descriptions[k]} Example: ${example}.`,
+        examples: [example],
+      },
+    ];
+  }),
 );
+const compileTitle = "Verify and compile a CBAM declaration";
+const lookupTitle = "Look up CBAM rules by CN code";
 const tools = [
   {
     name: "verify_and_compile_cbam_declaration",
+    title: compileTitle,
+    annotations: {
+      title: compileTitle,
+      readOnlyHint: false,
+      destructiveHint: false,
+      idempotentHint: false,
+      openWorldHint: false,
+    },
     description:
-      "22 checks and a draft XML export. Use tonnes, tCO2e, MWh, tCO2e/MWh and EUR. defaultEmissions is the unverified part of precursorEmissions.",
+      "Run 22 checks and compile draft XML. Each successful export consumes one monthly quota slot. Use tonnes, tCO2e, MWh, tCO2e/MWh and EUR. defaultEmissions is the unverified part of precursorEmissions.",
     inputSchema: {
       type: "object",
       properties: props,
@@ -112,6 +160,14 @@ const tools = [
   },
   {
     name: "lookup_cbam_cn_code_rules",
+    title: lookupTitle,
+    annotations: {
+      title: lookupTitle,
+      readOnlyHint: true,
+      destructiveHint: false,
+      idempotentHint: true,
+      openWorldHint: false,
+    },
     description: "Look up an eight-digit CBAM commodity code",
     inputSchema: {
       type: "object",
