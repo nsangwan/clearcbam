@@ -25,19 +25,20 @@ if (location.origin === "https://cbam.preps.in" && !$("#mill")) {
   });
 }
 async function api(path, data, source) {
+  const csv = path === "/api/v1/batch-verify";
   const r = await fetch(
     path,
-    data
+    data !== undefined
       ? {
           method: "POST",
           headers: {
-            "content-type": "application/json",
+            "content-type": csv ? "text/csv" : "application/json",
             ...(source && {
               "x-cbam-source": source,
               "x-cbam-page": location.pathname,
             }),
           },
-          body: JSON.stringify(data),
+          body: csv ? data : JSON.stringify(data),
         }
       : {},
   );
@@ -82,7 +83,102 @@ if ($("#mill")) {
     }
   };
 } else if (form) editor();
+function batchEditor() {
+  const input = $("#batchText"),
+    file = $("#batchFile"),
+    run = $("#batchRun"),
+    status = $("#batchStatus"),
+    report = $("#batchReport"),
+    results = $("#batchResults");
+  function switchMode() {
+    const batch = location.hash === "#batch";
+    $("#singlePanel").hidden = batch;
+    $("#batchPanel").hidden = !batch;
+    for (const link of document.querySelectorAll(".modes a")) {
+      if ((link.hash === "#batch") === batch)
+        link.setAttribute("aria-current", "page");
+      else link.removeAttribute("aria-current");
+    }
+  }
+  window.addEventListener("hashchange", switchMode);
+  switchMode();
+  input.oninput = () => {
+    file.value = "";
+    report.hidden = true;
+    status.textContent = "";
+  };
+  file.onchange = async () => {
+    const upload = file.files[0];
+    if (!upload) return;
+    report.hidden = true;
+    status.textContent = "";
+    input.value = "";
+    if (upload.size > 200000) {
+      status.textContent = "Choose a CSV up to 200 KB.";
+      return;
+    }
+    run.disabled = input.disabled = true;
+    try {
+      input.value = await upload.text();
+    } catch {
+      status.textContent = "Unable to read CSV.";
+    } finally {
+      run.disabled = input.disabled = false;
+    }
+  };
+  run.onclick = async () => {
+    run.disabled = input.disabled = file.disabled = true;
+    status.textContent = "Checking shipments…";
+    report.hidden = true;
+    try {
+      const {
+        results: rows,
+        total,
+        flagged,
+      } = await api("/api/v1/batch-verify", input.value);
+      status.textContent = rows.length + " checked · " + flagged + " flagged";
+      results.replaceChildren();
+      make(
+        "h2",
+        total + " tCO₂e" + (flagged ? " · Provisional total" : " · Total"),
+        results,
+      );
+      if (flagged)
+        make(
+          "p",
+          "Includes flagged rows. Invalid emissions inputs count as zero. Correct the CSV and verify again.",
+          results,
+        );
+      for (const row of rows) {
+        const item = make("div", "", results);
+        make(
+          "strong",
+          "Row " +
+            row.row +
+            " · CN " +
+            (row.cn || "missing") +
+            (row.errors.length ? " · Review" : " · Pass"),
+          item,
+        );
+        make(
+          "div",
+          row.total + " tCO₂e · " + row.intensity + " " + row.intensityUnit,
+          item,
+        );
+        for (const finding of row.errors)
+          make("div", finding.id + " · " + finding.message, item).className =
+            "error";
+      }
+      report.hidden = false;
+    } catch (error) {
+      status.textContent = error.message;
+    } finally {
+      run.disabled = input.disabled = file.disabled = false;
+    }
+  };
+}
 function editor() {
+  batchEditor();
   let rows = [],
     index = 0,
     revision = 0,

@@ -4,6 +4,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { Webhook } from "standardwebhooks";
 import {
   category,
+  verifyBatch,
   check,
   extract,
   fields,
@@ -294,6 +295,25 @@ async function route(
     return fail("Too large", 413);
   const raw = post ? await req.text() : "";
   if (raw.length > 200000) return fail("Too large", 413);
+  if (p === "/api/v1/batch-verify") {
+    if (!post) return fail("Method not allowed", 405);
+    const type = req.headers
+      .get("content-type")
+      ?.split(";")[0]
+      .trim()
+      .toLowerCase();
+    const jsonBody =
+      type === "application/json" ||
+      (type !== "text/csv" && /^\s*[\[{]/.test(raw));
+    try {
+      const batch = verifyBatch(raw, jsonBody);
+      return json({ ...batch, proUpgrade: proUpgrade(checkout) });
+    } catch {
+      return fail(
+        "Send 1–25 shipment rows as a JSON array of objects or CSV with template headers.",
+      );
+    }
+  }
   if (post && p === "/api/webhooks/polar") return billing(req, env, raw, ctx);
   if (post && p === "/mcp") {
     const auth = req.headers.get("authorization");

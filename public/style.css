@@ -501,3 +501,67 @@ footer b {
   font-size: 14px;
   text-decoration: underline;
 }
+.modes {
+  display: flex;
+  gap: 24px;
+  margin-bottom: 18px;
+  border-bottom: 1px solid var(--line);
+}
+.modes a {
+  padding: 8px 2px;
+  text-decoration: none;
+  font-weight: bold;
+}
+.modes [aria-current] {
+  border-bottom: 4px solid var(--yellow);
+}
+#batchPanel label,
+#batchRun,
+#batchReport section {
+  margin-top: 16px;
+}
+#batchPanel .bar {
+  flex-wrap: wrap;
+}
+#batchResults > div {
+  padding-top: 14px;
+  margin-top: 14px;
+  border-top: 1px solid var(--line);
+}
+#batchPanel,
+.integration,
+.licensing {
+  overflow-wrap: anywhere;
+}
+#batchText,
+.integration pre {
+  font: 14px/1.5 monospace;
+}
+.integration pre {
+  background: var(--ink);
+  color: white;
+  padding: 16px;
+  white-space: pre-wrap;
+  border-radius: 8px;
+}
+.licensing section {
+  display: flex;
+  flex-direction: column;
+}
+.licensing p {
+  flex: 1;
+}
+.licensing section h2 {
+  margin-top: 0;
+}
+@media (max-width: 700px) {
+  nav {
+    flex-wrap: wrap;
+    height: auto;
+    padding: 12px 0;
+    justify-content: space-between;
+  }
+  .brand {
+    width: 100%;
+  }
+}

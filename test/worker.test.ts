@@ -371,3 +371,102 @@ it("sends live-only ops events without declaration fields or duplicate rule fail
     mock.mockRestore();
   }
 });
+
+const batchPath = "/api/v1/batch-verify";
+const csvBatch = (body: string) =>
+  exports.default.fetch("https://unit.test" + batchPath, {
+    method: "POST",
+    headers: { "content-type": "text/csv; charset=utf-8" },
+    body,
+  });
+it("checks independent shipments and totals all rows including flagged rows", async () => {
+  const bad = {
+    ...samples[2],
+    eori: "US",
+    period: "2027",
+    cn: "7318",
+    see: "4",
+  };
+  const response = await post(batchPath, [sample, bad]);
+  expect(response.status).toBe(200);
+  expect(await response.json()).toMatchObject({
+    results: [
+      {
+        row: 1,
+        cn: sample.cn,
+        intensity: "1.8",
+        intensityUnit: "tCO2e/t",
+        errors: [],
+      },
+      {
+        row: 2,
+        ...check(bad),
+        errors: expect.arrayContaining([
+          expect.objectContaining({ id: "CBAM-01" }),
+          expect.objectContaining({ id: "CBAM-06" }),
+          expect.objectContaining({ id: "CBAM-07" }),
+          expect.objectContaining({
+            message: expect.stringContaining("CBAM-DEF-20PCT"),
+          }),
+          expect.objectContaining({ id: "CBAM-22" }),
+        ]),
+      },
+    ],
+    flagged: 1,
+    total: "360",
+    unit: "tCO2e",
+    proUpgrade: {
+      checkoutUrl: expect.stringContaining(env.POLAR_CHECKOUT_URL),
+      price: "$149/mo",
+      deliverables: expect.arrayContaining([expect.stringContaining("XML")]),
+    },
+  });
+});
+it("parses quoted CSV and sums decimals exactly", async () => {
+  const header =
+    "eori,period,origin,cn,installation,operator,mass,direct,electricity,gridFactor";
+  const row = 'NL123456789,2026,IN,73181588,IN-PN-042,"Mill, Ltd",1,';
+  const response = await csvBatch(
+    [header, row + "0.1,0,0", row + "0.2,0,0"].join("\r\n"),
+  );
+  expect(await response.json()).toMatchObject({ flagged: 0, total: "0.3" });
+});
+it("limits both batch formats to 1–25 records", async () => {
+  expect((await post(batchPath, Array(25).fill(sample))).status).toBe(200);
+  for (const invalid of [[], [null], sample, Array(26).fill(sample)])
+    expect((await post(batchPath, invalid)).status).toBe(400);
+  for (const invalid of [
+    "",
+    "unknown\n123",
+    "cn,mass\n123",
+    "cn\n" + "73181588\n".repeat(26),
+  ])
+    expect((await csvBatch(invalid)).status).toBe(400);
+});
+it("serves the broker license via GET and HEAD and lists it for discovery", async () => {
+  const path = "/b2b-customs-api";
+  const head = await exports.default.fetch("https://unit.test" + path, {
+    method: "HEAD",
+  });
+  expect(head.status).toBe(200);
+  expect(head.headers.get("content-type")).toContain("text/html");
+  const response = await get(path);
+  expect(response.status).toBe(200);
+  const html = await response.text();
+  for (const value of [
+    "mailto:hello@preps.in",
+    "Free 50-declaration pilot",
+    env.POLAR_CHECKOUT_URL,
+    batchPath,
+    "https://cbam.preps.in/mcp",
+    "/supplier/:token",
+  ])
+    expect(html).toContain(value);
+  for (const file of ["/sitemap.xml", "/llms.txt"])
+    expect(await (await get(file)).text()).toContain(
+      "https://cbam.preps.in" + path,
+    );
+  const home = await (await get("/")).text();
+  expect(home).toContain('href="/b2b-customs-api"');
+  expect(home).toContain('data-ops-upgrade="batch-verify"');
+});

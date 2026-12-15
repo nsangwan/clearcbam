@@ -201,6 +201,9 @@ export function normalize(input: any): Row[] {
 export function extract(s: string) {
   s = s.trim();
   if (/^[\[{]/.test(s)) return normalize(JSON.parse(s));
+  return parseRecords(s);
+}
+function parseRecords(s: string, batch = false) {
   const keys: Record<string, string> = {
     importereori: "eori",
     reportingperiod: "period",
@@ -223,7 +226,7 @@ export function extract(s: string) {
   for (const k of fields) keys[k.toLowerCase()] = k;
   const key = (v: string) =>
     keys[v.toLowerCase().replace(/[^a-z0-9]/g, "")] || "_";
-  if (/^[^,\n:=]+[:=]/.test(s))
+  if (!batch && /^[^,\n:=]+[:=]/.test(s))
     return normalize(
       Object.fromEntries(
         s.split(/[;\n]/).map((l) => {
@@ -234,9 +237,45 @@ export function extract(s: string) {
     );
   return normalize(
     parse(s, {
-      columns: (a: string[]) => a.map(key),
+      // Read one extra record to detect overflow without parsing a huge batch.
+      ...(batch && { to: 26 }),
+      columns: (a: string[]) => {
+        const headers = a.map(key);
+        const known = headers.filter((h) => h !== "_");
+        if (batch && (!known.length || new Set(known).size !== known.length))
+          throw Error("Invalid headers");
+        return headers;
+      },
       trim: true,
       skip_empty_lines: true,
     }),
   );
+}
+
+export function verifyBatch(raw: string, jsonBody: boolean) {
+  let rows: Row[];
+  if (jsonBody) {
+    const data = JSON.parse(raw);
+    if (
+      !Array.isArray(data) ||
+      data.some((row) => !row || typeof row !== "object" || Array.isArray(row))
+    )
+      throw Error("Expected row objects");
+    rows = normalize(data);
+  } else {
+    rows = parseRecords(raw.trim(), true);
+  }
+  if (rows.length > 25) throw Error("Batch too large");
+  const results = rows.map((row, i) => ({
+    row: i + 1,
+    cn: row.cn,
+    intensityUnit: row.cn === "27160000" ? "tCO2e/MWh" : "tCO2e/t",
+    ...check(row),
+  }));
+  return {
+    results,
+    total: D.sum(...results.map((r) => r.total)).toFixed(),
+    unit: "tCO2e",
+    flagged: results.filter((r) => r.errors.length).length,
+  };
 }
