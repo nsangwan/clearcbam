@@ -5,6 +5,7 @@ import {
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { Webhook } from "standardwebhooks";
+import registry from "../server.json";
 import worker from "../src/index";
 import {
   check,
@@ -24,6 +25,62 @@ const post = (path: string, data: any, cookie = "") =>
     body: JSON.stringify(data),
     headers: { cookie },
   });
+const primary = "https://cbam.pistacks.com";
+const legacy = "https://cbam.preps.in";
+
+it.each(["GET", "HEAD"])(
+  "redirects legacy %s pages and assets",
+  async (method) => {
+    for (const path of ["/docs?q=a%2Fb&q=two+words", "/app.js?v=2", "/mcp"]) {
+      const res = await exports.default.fetch(legacy + path, {
+        method,
+        redirect: "manual",
+      });
+      expect(res.status).toBe(301);
+      expect(res.headers.get("location")).toBe(primary + path);
+    }
+  },
+);
+
+it("keeps registry and MCP discovery in sync", async () => {
+  const url = primary + "/mcp";
+  expect(registry.websiteUrl).toBe(primary);
+  expect(registry.version).toBe("1.0.1");
+  expect(registry.description.length).toBeLessThanOrEqual(100);
+  expect(registry.remotes).toContainEqual({ type: "streamable-http", url });
+  expect(await (await get("/.well-known/mcp.json")).json()).toMatchObject({
+    version: registry.version,
+    url,
+  });
+});
+
+it.each([legacy, primary])(
+  "accepts API and MCP POSTs on %s",
+  async (origin) => {
+    const send = async (path: string, data: unknown) => {
+      const ctx = createExecutionContext();
+      const res = await worker.fetch(
+        new Request(origin + path, {
+          method: "POST",
+          headers: { origin },
+          body: JSON.stringify(data),
+        }),
+        Object.assign({}, env, { SENTRY_DSN: "" }),
+        ctx,
+      );
+      await waitOnExecutionContext(ctx);
+      expect(res.status).toBe(200);
+      return res.json();
+    };
+    expect(await send("/api/v1/batch-verify", [sample])).toHaveProperty(
+      "proUpgrade",
+    );
+    expect(
+      await send("/mcp", { jsonrpc: "2.0", method: "initialize", id: 1 }),
+    ).toMatchObject({ result: { serverInfo: { version: registry.version } } });
+  },
+);
+
 it.each(samples.slice(0, 2))("valid $cn", (r) =>
   expect(check(r).errors).toEqual([]),
 );
@@ -143,7 +200,7 @@ it("HMAC subscription, replay and revoke", async () => {
     const sig = new Webhook(key, { format: "raw" }).sign("event", now, body);
     const ctx = createExecutionContext();
     const response = await worker.fetch(
-      new Request("https://cbam.preps.in/api/webhooks/polar", {
+      new Request("https://cbam.pistacks.com/api/webhooks/polar", {
         method: "POST",
         body,
         headers: {
@@ -240,13 +297,13 @@ it.each([
   ["/cement-fertilizer-cbam-validator", 3],
   ["/cn-7318-fasteners-cbam-calculator", 0],
 ] as const)("publishes %s with a passing preset", async (path, preset) => {
-  const url = "https://cbam.preps.in" + path;
+  const url = "https://cbam.pistacks.com" + path;
   const html = await (await get(path)).text();
   expect(html).toContain(`rel="canonical" href="${url}"`);
   expect(html).toContain(`data-start="${preset}"`);
   expect(html).toContain(`data-i="${preset}"`);
   expect(check(samples[preset]).errors).toEqual([]);
-  expect(html).not.toContain("ops.preps.in");
+  expect(html).not.toContain("ops.pistacks.com");
   expect(await (await get("/sitemap.xml")).text()).toContain(
     `<loc>${url}</loc>`,
   );
@@ -281,7 +338,7 @@ it("offers the same Pro deliverables in the report and failed MCP result", async
     expect.stringContaining("2/month"),
     expect.stringContaining("100 AI"),
     expect.stringContaining("/supplier/:token"),
-    expect.stringContaining("https://cbam.preps.in/mcp"),
+    expect.stringContaining("https://cbam.pistacks.com/mcp"),
   ]);
   for (const item of proUpgrade.deliverables) expect(html).toContain(item);
 });
@@ -298,7 +355,7 @@ it("sends live-only ops events without declaration fields or duplicate rule fail
     const send = async (
       path: string,
       data: unknown,
-      origin = "https://cbam.preps.in",
+      origin = "https://cbam.pistacks.com",
     ) => {
       const ctx = createExecutionContext();
       await worker.fetch(
@@ -324,7 +381,7 @@ it("sends live-only ops events without declaration fields or duplicate rule fail
         arguments: { cn: sample.cn },
       },
     });
-    const ingest = "https://ops.preps.in/v1/ingest";
+    const ingest = "https://ops.pistacks.com/v1/ingest";
     const funnel = { app: "clearcbam", kind: "funnel" };
     expect(events).toEqual([
       [
@@ -454,17 +511,18 @@ it("serves the broker license via GET and HEAD and lists it for discovery", asyn
   expect(response.status).toBe(200);
   const html = await response.text();
   for (const value of [
-    "mailto:hello@preps.in",
+    'href="https://pistacks.com"',
+    "mailto:hello@pistacks.com",
     "Free 50-declaration pilot",
     env.POLAR_CHECKOUT_URL,
     batchPath,
-    "https://cbam.preps.in/mcp",
+    "https://cbam.pistacks.com/mcp",
     "/supplier/:token",
   ])
     expect(html).toContain(value);
   for (const file of ["/sitemap.xml", "/llms.txt"])
     expect(await (await get(file)).text()).toContain(
-      "https://cbam.preps.in" + path,
+      "https://cbam.pistacks.com" + path,
     );
   const home = await (await get("/")).text();
   expect(home).toContain('href="/b2b-customs-api"');

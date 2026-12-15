@@ -1,6 +1,6 @@
 # ClearCBAM
 
-[Interactive verifier](https://cbam.preps.in) · [Instructions](https://cbam.preps.in/docs) · [CSV template](public/template.csv)
+[Interactive verifier](https://cbam.pistacks.com) · [Instructions](https://cbam.pistacks.com/docs) · [CSV template](public/template.csv)
 
 PiStack Bet 25. A Cloudflare Worker for CBAM data collection and arithmetic review. Start with either sample or import up to 100 rows. Optional Workers AI handles unstructured mill text when deterministic extraction fails. Review all extracted fields before export.
 
@@ -20,6 +20,6 @@ Use Node 22.15.0. Run npm ci, npm run types, npm run typecheck, npm test and npm
 
 Browser workspace IDs derive from a random HttpOnly cookie. Protect that cookie. Losing it loses access to previous supplier submissions. Single-use HMAC links expire in seven days. A successful submission is immutable through the portal. Latest 100 locked certificates appear in the importer workspace. Anonymous quotas apply per cookie or MCP client IP, and do not establish user identity. Each AI attempt reserves 8192 tokens for at most 5000 input bytes plus prompt and 1024 output tokens. Monthly budgets reset in UTC.
 
-Pro checkout passes a workspace reference to Polar. Register subscription events at https://cbam.preps.in/api/webhooks/polar and use npx wrangler secret put POLAR_WEBHOOK_SECRET with the raw Polar signing secret. Without the secret, the handler returns 503. License validation on the pricing page grants access for up to 24 hours per validation. MCP clients can supply a Pro license as a Bearer token to https://cbam.preps.in/mcp. See [discovery](https://cbam.preps.in/.well-known/mcp.json) for tool schemas.
+Pro checkout passes a workspace reference to Polar. Register subscription events at https://cbam.pistacks.com/api/webhooks/polar and use npx wrangler secret put POLAR_WEBHOOK_SECRET with the raw Polar signing secret. Without the secret, the handler returns 503. License validation on the pricing page grants access for up to 24 hours per validation. MCP clients can supply a Pro license as a Bearer token to https://cbam.pistacks.com/mcp. See [discovery](https://cbam.pistacks.com/.well-known/mcp.json) for tool schemas.
 
 Use the manual publish-mcp workflow after incrementing the registry version for future releases.

@@ -16,7 +16,7 @@ import {
 import { compile, validateXML } from "./xmlCompiler";
 import { page, routes, proUpgrade } from "./pages";
 type Bindings = Env & { POLAR_WEBHOOK_SECRET?: string };
-const base = "https://cbam.preps.in",
+const base = "https://cbam.pistacks.com",
   key = "60d36106cfa14c2582b76bf2c9d2872f";
 type OpsPayload = { route: string; context: string } & (
   | {
@@ -40,7 +40,7 @@ type OpsContext =
 export function emitOpsEvent(ctx: OpsContext, payload: OpsPayload) {
   if (!ctx) return;
   ctx.execution.waitUntil(
-    fetch("https://ops.preps.in/v1/ingest", {
+    fetch("https://ops.pistacks.com/v1/ingest", {
       method: "POST",
       // The collector classifies requests without a user agent as bots.
       headers: {
@@ -81,7 +81,7 @@ const fail = (error: string, status = 400) => json({ error }, status);
 const hash = (v: string) => createHash("sha256").update(v).digest("hex");
 const manifest = {
   name: "ClearCBAM",
-  version: "1.0.0",
+  version: "1.0.1",
   transport: "streamable-http",
   url: base + "/mcp",
 };
@@ -539,6 +539,10 @@ const handler = {
           }
         : undefined,
     );
+    if (res.status === 404 && (req.method === "GET" || req.method === "HEAD")) {
+      const asset = await env.ASSETS.fetch(req);
+      if (asset.status !== 404) return asset;
+    }
     if (
       !cookie &&
       url.pathname !== "/mcp" &&
@@ -555,7 +559,7 @@ const handler = {
     res.headers.set("referrer-policy", "no-referrer");
     res.headers.set(
       "content-security-policy",
-      "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com https://ops.preps.in https://*.ingest.de.sentry.io; connect-src 'self' https://cloudflareinsights.com https://ops.preps.in https://*.ingest.de.sentry.io; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+      "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com https://ops.pistacks.com https://*.ingest.de.sentry.io; connect-src 'self' https://cloudflareinsights.com https://ops.pistacks.com https://*.ingest.de.sentry.io; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
     );
     return res;
   },
@@ -574,6 +578,11 @@ const monitored = Sentry.withSentry(
 export default {
   fetch(req: Request, env: Bindings, ctx: ExecutionContext) {
     const url = new URL(req.url);
+    if (
+      url.hostname === "cbam.preps.in" &&
+      (req.method === "GET" || req.method === "HEAD")
+    )
+      return Response.redirect(base + url.pathname + url.search, 301);
     return (
       url.origin === base &&
       !url.pathname.includes("/supplier/") &&

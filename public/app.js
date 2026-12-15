@@ -1,13 +1,13 @@
 const $ = (s) => document.querySelector(s),
   form = $("form"),
   record = JSON.parse(decodeURIComponent(document.body.dataset.record));
-if (location.origin === "https://cbam.preps.in" && !$("#mill")) {
+if (location.origin === "https://cbam.pistacks.com" && !$("#mill")) {
   document.addEventListener("click", (event) => {
     const cta = event.target.closest(
       '[data-upgrade-cta], .upgrade, a[href^="https://buy.polar.sh/"]',
     );
     if (!cta) return;
-    const url = "https://ops.preps.in/v1/beacon";
+    const url = "https://ops.pistacks.com/v1/beacon";
     const body = JSON.stringify({
       app: "clearcbam",
       kind: "funnel",
