@@ -16,10 +16,16 @@ import {
 } from "./verifier";
 import { compile, validateXML } from "./xmlCompiler";
 import { page, routes, proUpgrade } from "./pages";
+import {
+  buildWorkspaceCheckoutUrl,
+  handleConfigRequest,
+  handleIntentRequest,
+  handleLeadRequest,
+} from "./conversion";
 type Bindings = Env & { POLAR_WEBHOOK_SECRET?: string };
 const base = "https://cbam.pistacks.com",
   key = "60d36106cfa14c2582b76bf2c9d2872f";
-type OpsPayload = { route: string; context: string } & (
+export type OpsPayload = { route: string; context: string } & (
   | {
       kind: "funnel";
       stage:
@@ -27,6 +33,7 @@ type OpsPayload = { route: string; context: string } & (
         | "real_run"
         | "mcp_call"
         | "upgrade_click"
+        | "lead_intent"
         | "checkout_paid";
     }
   | {
@@ -36,7 +43,7 @@ type OpsPayload = { route: string; context: string } & (
       message: string;
     }
 );
-type OpsContext =
+export type OpsContext =
   { execution: ExecutionContext; userAgent: string } | undefined;
 export function emitOpsEvent(ctx: OpsContext, payload: OpsPayload) {
   if (!ctx) return;
@@ -341,7 +348,7 @@ async function route(
   workspace: string,
   ctx: OpsContext,
 ) {
-  const checkout = env.POLAR_CHECKOUT_URL + "?reference_id=" + workspace;
+  const checkout = buildWorkspaceCheckoutUrl(env, workspace) ?? "/pricing";
   const url = new URL(req.url),
     p = url.pathname,
     post = req.method === "POST";
@@ -363,6 +370,11 @@ async function route(
     return fail("Too large", 413);
   const raw = post ? await req.text() : "";
   if (raw.length > 200000) return fail("Too large", 413);
+  if (p === "/api/v1/config") return handleConfigRequest(req, env, workspace);
+  if (p === "/api/v1/intent")
+    return handleIntentRequest(req, env, raw, ctx, emitOpsEvent);
+  if (p === "/api/v1/lead")
+    return handleLeadRequest(req, env, raw, ctx, emitOpsEvent);
   if (p === "/api/v1/batch-verify") {
     if (!post) return fail("Method not allowed", 405);
     const type = req.headers

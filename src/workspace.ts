@@ -11,8 +11,34 @@ export class CbamWorkspaceDO extends DurableObject<Env> {
     this.sql.exec(
       "CREATE TABLE IF NOT EXISTS links(id TEXT PRIMARY KEY, expires INTEGER, data TEXT, locked INTEGER DEFAULT 0)",
     );
+    this.sql.exec(
+      "CREATE TABLE IF NOT EXISTS rate_limits(k TEXT PRIMARY KEY, window_start INTEGER, count INTEGER)",
+    );
     if (!this.get("secret"))
       this.set("secret", randomBytes(32).toString("hex"));
+  }
+  rateLimit(key: string, maxRequests: number, windowMs: number) {
+    const now = Date.now();
+    const row = this.sql
+      .exec<{ window_start: number; count: number }>(
+        "SELECT window_start, count FROM rate_limits WHERE k=?",
+        key,
+      )
+      .toArray()[0];
+    if (!row || now - row.window_start >= windowMs) {
+      this.sql.exec(
+        "INSERT OR REPLACE INTO rate_limits(k, window_start, count) VALUES(?,?,1)",
+        key,
+        now,
+      );
+      return true;
+    }
+    if (row.count >= maxRequests) return false;
+    this.sql.exec(
+      "UPDATE rate_limits SET count=count+1 WHERE k=?",
+      key,
+    );
+    return true;
   }
   private get(k: string) {
     return this.sql

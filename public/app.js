@@ -1,34 +1,154 @@
 const $ = (s) => document.querySelector(s),
-  form = $("form"),
+  form = $("#mill") ? $("form") : $("#singlePanel form"),
   record = JSON.parse(decodeURIComponent(document.body.dataset.record));
-if (location.origin === "https://cbam.pistacks.com" && !$("#mill")) {
+function isInternalSession() {
+  return (
+    navigator.webdriver === true ||
+    new URLSearchParams(location.search).get("internal") === "1"
+  );
+}
+function trackUpgradeIntent(source, tier, currency) {
+  const payload = {
+    action: "upgrade_click",
+    route: location.pathname,
+  };
+  if (source) payload.source = source;
+  if (tier) payload.tier = tier;
+  if (currency && ["EUR", "GBP", "USD", "CAD"].includes(currency))
+    payload.currency = currency;
+  const headers = { "Content-Type": "application/json" };
+  if (isInternalSession()) headers["X-PiStack-Internal"] = "1";
+  fetch("/api/v1/intent", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(payload),
+    keepalive: true,
+  }).catch(() => console.warn("Upgrade tracking failed"));
+}
+if (!$("#mill")) {
   document.addEventListener("click", (event) => {
     const cta = event.target.closest(
       '[data-upgrade-cta], [data-ops-upgrade], .upgrade, a[href*="buy.polar.sh"], a[href*="/pricing"]',
     );
     if (!cta) return;
-    const url = "https://ops.pistacks.com/v1/beacon";
-    const body = JSON.stringify({
-      app: "clearcbam",
-      kind: "funnel",
-      stage: "upgrade_click",
-      route: location.pathname,
-      context: cta.dataset.upgradeCta || cta.dataset.opsUpgrade || "navigation",
-      isInternal:
-        navigator.webdriver === true ||
-        new URLSearchParams(location.search).get("internal") === "1",
-    });
-    if (!navigator.sendBeacon?.(url, body))
-      fetch(url, {
-        method: "POST",
-        body,
-        mode: "cors",
-        headers: { "Content-Type": "text/plain" },
-        keepalive: true,
-        credentials: "omit",
-      }).catch(() => console.warn("Upgrade tracking failed"));
+    if (cta.tagName === "SUMMARY" && cta.parentElement?.open) return;
+    const panel = cta.closest?.("#pro, #batchPro, section");
+    const currency = panel?.querySelector?.("[data-wise-currency]")?.value;
+    trackUpgradeIntent(
+      cta.dataset.upgradeCta || cta.dataset.opsUpgrade || "navigation",
+      cta.dataset.upgradeTier || undefined,
+      currency,
+    );
   });
 }
+const checkoutBanner = $("#checkout-success-banner");
+if (checkoutBanner) {
+  if (new URLSearchParams(location.search).get("checkout") === "success") {
+    checkoutBanner.hidden = false;
+    if ($("#key")) $("#key").focus();
+  }
+  const dismiss = $("#checkout-success-dismiss");
+  if (dismiss) dismiss.onclick = () => (checkoutBanner.hidden = true);
+}
+let conversionConfigLoaded = false;
+function hydrateConversionConfig() {
+  if (conversionConfigLoaded || $("#mill") || typeof fetch !== "function") return;
+  conversionConfigLoaded = true;
+  Promise.resolve(fetch("/api/v1/config"))
+    .then((r) => (r && r.ok ? r.json() : null))
+    .then((cfg) => {
+      if (!cfg) return;
+      const checkoutUrl = cfg.checkoutUrl || cfg.checkout?.pro;
+      if (checkoutUrl && typeof checkoutUrl === "string") {
+        document
+          .querySelectorAll?.('a[data-checkout-link="pro"]')
+          .forEach((a) => (a.href = checkoutUrl));
+      }
+      if (Array.isArray(cfg.currencies) && cfg.currencies.length > 0) {
+        document.querySelectorAll?.("[data-wise-currency]").forEach((sel) => {
+          const current = sel.value;
+          sel.replaceChildren();
+          cfg.currencies.forEach((ccy) => {
+            const opt = document.createElement("option");
+            opt.value = ccy;
+            opt.textContent = ccy;
+            sel.append(opt);
+          });
+          if (cfg.currencies.includes(current)) sel.value = current;
+        });
+      }
+    })
+    .catch(() => {});
+}
+function bindWiseForms() {
+  const forms = document.querySelectorAll?.(".wise-invoice-form");
+  if (!forms || !forms.length) return;
+  hydrateConversionConfig();
+  forms.forEach((leadForm) => {
+    leadForm.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      const submitBtn = leadForm.querySelector('button[type="submit"]');
+      const statusEl = leadForm.querySelector(".wise-status");
+      if (submitBtn?.disabled) return;
+      if (submitBtn) submitBtn.disabled = true;
+      if (statusEl) {
+        statusEl.className = "wise-status";
+        statusEl.textContent = "Sending invoice request…";
+      }
+      try {
+        const fd = new FormData(leadForm);
+        const body = {
+          email: String(fd.get("email") || "").trim(),
+          company: String(fd.get("company") || "").trim(),
+          plan: String(fd.get("plan") || "pro"),
+          currency: String(fd.get("currency") || "EUR"),
+          notes: String(fd.get("notes") || "").trim(),
+          website: String(fd.get("website") || ""),
+        };
+        const headers = { "Content-Type": "application/json" };
+        if (isInternalSession()) headers["X-PiStack-Internal"] = "1";
+        const resp = await fetch("/api/v1/lead", {
+          method: "POST",
+          headers,
+          body: JSON.stringify(body),
+        });
+        const data = await resp.json().catch(() => ({}));
+        if (!resp.ok || !data.ok) {
+          if (statusEl) {
+            statusEl.className = "wise-status wise-error";
+            statusEl.textContent =
+              data.error ||
+              "Could not submit invoice request. Check your entries or email nitin@pistacks.com.";
+            if (data.mailtoHref) {
+              statusEl.append(" ");
+              const fallback = document.createElement("a");
+              fallback.href = data.mailtoHref;
+              fallback.textContent = "Open pre-filled email";
+              statusEl.append(fallback);
+            }
+          }
+          return;
+        }
+        leadForm.reset();
+        if (statusEl) {
+          statusEl.className = "wise-status wise-ok";
+          statusEl.textContent =
+            data.nextSteps ||
+            "Invoice request sent. Expect a Wise B2B invoice within 1 business day.";
+        }
+      } catch {
+        if (statusEl) {
+          statusEl.className = "wise-status wise-error";
+          statusEl.textContent =
+            "Network error sending request. Email nitin@pistacks.com directly.";
+        }
+      } finally {
+        if (submitBtn) submitBtn.disabled = false;
+      }
+    });
+  });
+}
+bindWiseForms();
 async function api(path, data, source) {
   const csv = path === "/api/v1/batch-verify";
   const r = await fetch(
@@ -174,6 +294,12 @@ function batchEditor() {
           make("div", finding.id + " · " + finding.message, item).className =
             "error";
       }
+      if ($("#batchProContext"))
+        $("#batchProContext").textContent =
+          rows.length +
+          " shipments checked · " +
+          total +
+          " tCO₂e. Upgrade for unlimited EU CBAM XML exports, supplier portals, or request a Wise B2B invoice below.";
       report.hidden = false;
     } catch (error) {
       status.textContent = error.message;
@@ -302,6 +428,11 @@ function editor() {
         }
         if (rows.length > 1)
           make("p", "All items · " + data.total + " tCO₂e", result);
+        if ($("#proContext"))
+          $("#proContext").textContent =
+            "22/22 checks passed · " +
+            fmt(data.total) +
+            " tCO₂e verified. Upgrade for unlimited EU CBAM XML exports, supplier portals, or request a Wise B2B invoice below.";
         download.disabled = false;
       } catch (e) {
         if (id === revision) {
@@ -321,7 +452,9 @@ function editor() {
     });
     refresh();
   };
-  $("#pro a").href = document.body.dataset.checkout;
+  const proCheckoutLink = $("#pro a[data-upgrade-cta='post_run_pro']");
+  if (proCheckoutLink && document.body.dataset.checkout)
+    proCheckoutLink.href = document.body.dataset.checkout;
   document.querySelectorAll("[data-i]").forEach((btn) => {
     const i = Number(btn.dataset.i);
     btn.onclick = () => {
@@ -398,6 +531,9 @@ function editor() {
         a.href = URL.createObjectURL(new Blob([body]));
         files.push(a.href);
       }
+      if ($("#proContext"))
+        $("#proContext").textContent =
+          "XML, CSV and audit JSON compiled. Upgrade for unlimited monthly EU CBAM XML exports or request a Wise B2B invoice below.";
       workspace();
     } catch (e) {
       if (id === revision) $("#files").textContent = e.message;

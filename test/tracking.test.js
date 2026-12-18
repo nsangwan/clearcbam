@@ -11,7 +11,7 @@ it.each([
     true,
     "",
     "[data-upgrade-cta]",
-    { upgradeCta: "post_run_pro" },
+    { upgradeCta: "post_run_pro", upgradeTier: "pro" },
     "post_run_pro",
     true,
   ],
@@ -26,8 +26,8 @@ it.each([
   [false, "?internal=0", ".upgrade", {}, "navigation", false],
   [false, "", 'a[href*="buy.polar.sh"]', {}, "navigation", false],
 ])(
-  "sends one safe click for webdriver=%s search=%s selector=%s",
-  async (webdriver, search, selector, dataset, context, isInternal) => {
+  "sends one /api/v1/intent click and suppresses beacon.js upgrade_click for webdriver=%s search=%s selector=%s",
+  async (webdriver, search, selector, dataset, source, isInternal) => {
     const fetch = vi.fn().mockResolvedValue({ ok: true });
     const addEventListener = vi.fn();
     vi.stubGlobal("fetch", fetch);
@@ -43,18 +43,20 @@ it.each([
     vi.stubGlobal("document", {
       body: { dataset: { record: "[]" } },
       querySelector: () => null,
+      querySelectorAll: () => [],
       addEventListener,
     });
     await import("../public/metrics.js");
     await import("../public/app.js");
-    const endpoint = "https://ops.pistacks.com/v1/beacon";
+    const beaconEndpoint = "https://ops.pistacks.com/v1/beacon";
     const shared = (stage) =>
       navigator.sendBeacon(
-        endpoint,
+        beaconEndpoint,
         new Blob([JSON.stringify({ stage, context: "raw-url" })], {
           type: "application/json",
         }),
       );
+    // beacon.js upgrade_click must be suppressed by metrics.js (zero double-count).
     shared("upgrade_click");
     const click = addEventListener.mock.calls.find(
       ([name]) => name === "click",
@@ -62,34 +64,37 @@ it.each([
     click({
       target: {
         closest: (selectors) =>
-          selectors.split(/,\s*/).includes(selector) ? { dataset } : null,
+          selectors.split(/,\s*/).includes(selector)
+            ? { dataset, tagName: "A" }
+            : null,
       },
     });
     shared("pageview");
     await vi.waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
-    expect(fetch).toHaveBeenCalledWith(
-      endpoint,
-      expect.objectContaining({
-        method: "POST",
-        mode: "cors",
-        credentials: "omit",
-        keepalive: true,
-        headers: { "Content-Type": "text/plain" },
-        body: expect.stringContaining("upgrade_click"),
-      }),
+
+    const intentCall = fetch.mock.calls.find(([url]) => url === "/api/v1/intent");
+    expect(intentCall).toBeDefined();
+    const [, intentInit] = intentCall;
+    expect(intentInit).toMatchObject({
+      method: "POST",
+      keepalive: true,
+      headers: isInternal
+        ? { "Content-Type": "application/json", "X-PiStack-Internal": "1" }
+        : { "Content-Type": "application/json" },
+    });
+    expect(JSON.parse(intentInit.body)).toMatchObject({
+      action: "upgrade_click",
+      route: "/",
+      source,
+    });
+
+    const beaconCalls = fetch.mock.calls.filter(
+      ([url]) => url === beaconEndpoint,
     );
-    expect(
-      fetch.mock.calls.map(([, options]) => JSON.parse(options.body)),
-    ).toEqual([
-      {
-        app: "clearcbam",
-        kind: "funnel",
-        stage: "upgrade_click",
-        route: "/",
-        context,
-        isInternal,
-      },
-      { stage: "pageview", context: "raw-url" },
-    ]);
+    expect(beaconCalls).toHaveLength(1);
+    expect(JSON.parse(beaconCalls[0][1].body)).toEqual({
+      stage: "pageview",
+      context: "raw-url",
+    });
   },
 );

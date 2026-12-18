@@ -573,3 +573,80 @@ footer b {
     width: 100%;
   }
 }
+#checkout-success-banner {
+  margin-top: 20px;
+  padding: 16px 20px;
+  border-radius: 10px;
+  border: 1px solid #9dd3b8;
+  background: #e9f7ef;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+#checkout-success-banner[hidden] {
+  display: none;
+}
+#checkout-success-banner strong {
+  color: var(--green);
+  font-size: 16px;
+}
+#checkout-success-banner p {
+  margin-top: 4px;
+  color: var(--ink);
+  font-size: 14px;
+}
+.wise-invoice-panel {
+  margin-top: 14px;
+  padding-top: 12px;
+  border-top: 1px solid var(--line);
+}
+.wise-invoice-toggle {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--ink);
+}
+.wise-invoice-form {
+  margin-top: 12px;
+  display: grid;
+  gap: 12px;
+}
+.wise-invoice-form .grid {
+  grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+  gap: 10px;
+}
+.wise-helper {
+  font-size: 13px;
+  color: var(--gray);
+  margin: 0;
+}
+.wise-notes {
+  display: block;
+}
+.wise-hp {
+  position: absolute;
+  left: -9999px;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  pointer-events: none;
+}
+.wise-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+.wise-status {
+  margin: 0;
+  font-size: 13px;
+}
+.wise-status.wise-ok {
+  color: var(--green);
+  font-weight: 600;
+}
+.wise-status.wise-error {
+  color: #992d1f;
+}
