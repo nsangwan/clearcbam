@@ -15,6 +15,10 @@ import {
   type Row,
 } from "./verifier";
 import { compile, validateXML } from "./xmlCompiler";
+import {
+  normalizeMcpDeclarationArgs,
+  normalizeMcpLookupArgs,
+} from "./mcpNormalize";
 import { page, routes, proUpgrade } from "./pages";
 import {
   buildWorkspaceCheckoutUrl,
@@ -147,7 +151,8 @@ const tools = [
       openWorldHint: false,
     },
     description:
-      "Run 22 checks and compile draft XML. Each successful export consumes one monthly quota slot. Use tonnes, tCO2e, MWh, tCO2e/MWh and EUR. defaultEmissions is the unverified part of precursorEmissions.",
+      "Run 22 checks and compile draft XML. Each successful export consumes one monthly quota slot. Use tonnes, tCO2e, MWh, tCO2e/MWh and EUR. defaultEmissions is the unverified part of precursorEmissions. Pass a flat JSON object (or array of matching rows). Example: " +
+      JSON.stringify(sample),
     inputSchema: {
       type: "object",
       properties: props,
@@ -163,6 +168,7 @@ const tools = [
             "precursorEmissions",
           ].includes(k),
       ),
+      examples: [sample],
     },
   },
   {
@@ -175,11 +181,13 @@ const tools = [
       idempotentHint: true,
       openWorldHint: false,
     },
-    description: "Look up an eight-digit CBAM commodity code",
+    description:
+      'Look up an eight-digit CBAM commodity code. Example: {"cn":"73181588"}',
     inputSchema: {
       type: "object",
       properties: { cn: props.cn },
       required: ["cn"],
+      examples: [{ cn: sample.cn }],
     },
   },
 ];
@@ -226,8 +234,7 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
     route: "/mcp",
     context,
   });
-  if (!a || typeof a !== "object" || Array.isArray(a))
-    return error(-32602, "Missing arguments");
+  if (a === undefined || a === null) return error(-32602, "Missing arguments");
   const result = (v: any, isError = false) =>
     ok({
       content: [
@@ -238,18 +245,36 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
       ],
       isError,
     });
-  if (name === tools[1].name)
+  if (name === tools[1].name) {
+    const lookup = normalizeMcpLookupArgs(a);
+    if (!lookup) return error(-32602, "Missing arguments");
     return result(
       {
-        category: category(a.cn),
-        unit: a.cn === "27160000" ? "MWh" : "t",
+        category: category(lookup.cn),
+        unit: lookup.cn === "27160000" ? "MWh" : "t",
         review:
           "Check origin, installation, emissions and carbon payment evidence. ClearCBAM flags estimated precursor emissions over 20% of total in 2026–27.",
       },
-      !category(a.cn),
+      !category(lookup.cn),
     );
+  }
   if (name !== tools[0].name) return error(-32602, "Unknown tool");
-  const report = compile(normalize(a));
+  let report: ReturnType<typeof compile>;
+  try {
+    const normalized = normalizeMcpDeclarationArgs(a);
+    if (!normalized) return error(-32602, "Missing arguments");
+    report = compile(normalized);
+  } catch (err) {
+    return result(
+      {
+        error:
+          err instanceof Error
+            ? err.message
+            : "Check the EORI, period and units. Use 1–100 matching rows.",
+      },
+      true,
+    );
+  }
   reportFailures(ctx, "/mcp", context, report.results);
   if (report.xml && !(await db.reserve()))
     return result({ error: "Monthly export limit reached" }, true);
@@ -612,7 +637,7 @@ const handler = {
       req,
       env,
       id,
-      url.origin === base
+      url.origin === base && req.headers.get("x-pistack-internal") !== "1"
         ? {
             execution: ctx,
             userAgent: req.headers.get("user-agent") || "ClearCBAM",
