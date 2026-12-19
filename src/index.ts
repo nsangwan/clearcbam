@@ -21,10 +21,12 @@ import {
 } from "./mcpNormalize";
 import { page, routes, proUpgrade } from "./pages";
 import {
+  BILLING_CURRENCIES,
   buildWorkspaceCheckoutUrl,
   handleConfigRequest,
   handleIntentRequest,
   handleLeadRequest,
+  validatePolarCheckoutUrl,
 } from "./conversion";
 type Bindings = Env & { POLAR_WEBHOOK_SECRET?: string };
 const base = "https://cbam.pistacks.com",
@@ -97,7 +99,57 @@ const manifest = {
   icons: registry.icons,
   transport: "streamable-http",
   url: base + "/mcp",
+  serverCard: base + "/.well-known/mcp/server-card.json",
 };
+const serverCardCors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Methods": "GET, HEAD, OPTIONS",
+  "Access-Control-Allow-Headers":
+    "Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version",
+};
+function buildServerCard(env: Bindings) {
+  const polarCheckoutUrl = validatePolarCheckoutUrl(env.POLAR_CHECKOUT_URL);
+  return {
+    serverInfo: {
+      name: registry.name,
+      title: registry.title,
+      version: registry.version,
+      description: registry.description,
+      websiteUrl: registry.websiteUrl,
+      icons: registry.icons,
+    },
+    mcpEndpoint: base + "/mcp",
+    transport: {
+      type: "streamable-http",
+      endpoint: base + "/mcp",
+    },
+    capabilities: {
+      tools: {
+        listChanged: false,
+      },
+    },
+    authentication: {
+      type: "none",
+      documentation: base + "/docs",
+    },
+    discovery: {
+      mcpManifest: base + "/.well-known/mcp.json",
+      serverCard: base + "/.well-known/mcp/server-card.json",
+      llmsTxt: base + "/llms.txt",
+    },
+    pricing: {
+      freeTier:
+        "Free 22-rule EU CBAM emissions verification, CN code lookup, and 2 draft XML exports/month.",
+      proPlan: "ClearCBAM Pro ($149/mo)",
+      pricingUrl: base + "/pricing",
+      ...(polarCheckoutUrl ? { checkoutUrl: polarCheckoutUrl } : {}),
+      wiseInvoiceUrl: base + "/pricing",
+      wiseInvoiceApi: base + "/api/v1/lead",
+      currencies: [...BILLING_CURRENCIES],
+    },
+    tools,
+  };
+}
 const decimalFormat =
   "Use up to 10 integer digits and optionally a decimal point followed by 1–9 digits.";
 const descriptions: Record<keyof Row, string> = {
@@ -207,8 +259,11 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
     );
   }
   const rpc = { jsonrpc: "2.0", id: m?.id ?? null };
-  const error = (code: number, message: string) =>
-    json({ ...rpc, error: { code, message } });
+  const error = (code: number, message: string, data?: unknown) =>
+    json({
+      ...rpc,
+      error: data === undefined ? { code, message } : { code, message, data },
+    });
   if (m?.jsonrpc !== "2.0" || typeof m.method !== "string")
     return error(-32600, "Invalid Request");
   if (m.id === undefined) return new Response(null, { status: 202 });
@@ -234,35 +289,56 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
     route: "/mcp",
     context,
   });
-  if (a === undefined || a === null) return error(-32602, "Missing arguments");
+  if (a === undefined || a === null)
+    return error(-32602, "Missing arguments", {
+      example: name === tools[1].name ? { cn: sample.cn } : sample,
+    });
+  const mcpProUpgrade = {
+    ...proUpgrade(checkout),
+    wiseInvoice: {
+      url: base + "/pricing",
+      api: base + "/api/v1/lead",
+      currencies: [...BILLING_CURRENCIES],
+      email: "nitin@pistacks.com",
+    },
+  };
   const result = (v: any, isError = false) =>
     ok({
       content: [
         {
           type: "text",
-          text: JSON.stringify({ ...v, proUpgrade: proUpgrade(checkout) }),
+          text: JSON.stringify({ ...v, proUpgrade: mcpProUpgrade }),
         },
       ],
       isError,
     });
   if (name === tools[1].name) {
     const lookup = normalizeMcpLookupArgs(a);
-    if (!lookup) return error(-32602, "Missing arguments");
+    if (!lookup)
+      return error(-32602, "Missing arguments", { example: { cn: sample.cn } });
+    const cat = category(lookup.cn);
     return result(
       {
-        category: category(lookup.cn),
+        category: cat,
         unit: lookup.cn === "27160000" ? "MWh" : "t",
         review:
           "Check origin, installation, emissions and carbon payment evidence. ClearCBAM flags estimated precursor emissions over 20% of total in 2026–27.",
+        ...(!cat
+          ? {
+              hint: "Pass an 8-digit EU CBAM Combined Nomenclature code (e.g. 73181588 for steel fasteners or 76042100 for aluminium profiles).",
+              example: { cn: sample.cn },
+            }
+          : {}),
       },
-      !category(lookup.cn),
+      !cat,
     );
   }
   if (name !== tools[0].name) return error(-32602, "Unknown tool");
   let report: ReturnType<typeof compile>;
   try {
     const normalized = normalizeMcpDeclarationArgs(a);
-    if (!normalized) return error(-32602, "Missing arguments");
+    if (!normalized)
+      return error(-32602, "Missing arguments", { example: sample });
     report = compile(normalized);
   } catch (err) {
     return result(
@@ -271,6 +347,8 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
           err instanceof Error
             ? err.message
             : "Check the EORI, period and units. Use 1–100 matching rows.",
+        hint: "Pass a flat JSON object (or array of 1–100 rows sharing EORI, period, and unit) with nonnegative decimals for mass, direct, electricity, and gridFactor.",
+        example: sample,
       },
       true,
     );
@@ -278,7 +356,16 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
   reportFailures(ctx, "/mcp", context, report.results);
   if (report.xml && !(await db.reserve()))
     return result({ error: "Monthly export limit reached" }, true);
-  return result(report, !report.xml);
+  return result(
+    report.xml
+      ? report
+      : {
+          ...report,
+          hint: "Fix the flagged CBAM rules above. Supply nonnegative decimal strings for direct (tCO2e), electricity (MWh), and gridFactor (tCO2e/MWh).",
+          example: sample,
+        },
+    !report.xml,
+  );
 }
 async function billing(
   request: Request,
@@ -386,6 +473,8 @@ async function route(
     req.headers.get("origin") !== url.origin
   )
     return fail("Invalid origin", 403);
+  if (req.method === "OPTIONS" && p === "/.well-known/mcp/server-card.json")
+    return new Response(null, { status: 204, headers: serverCardCors });
   if (
     (!post && !["GET", "HEAD"].includes(req.method)) ||
     (!post && p === "/mcp")
@@ -443,17 +532,48 @@ async function route(
         "application/xml",
       );
     if (p === "/" + key + ".txt") return plain(key);
-    if (p === "/llms.txt")
+    if (p === "/llms.txt") {
+      const polarCheckoutUrl = validatePolarCheckoutUrl(env.POLAR_CHECKOUT_URL);
       return plain(
-        "# ClearCBAM\n22-rule emissions review and draft XML.\n" +
-          Object.keys(routes)
-            .map((x) => base + x)
-            .join("\n") +
-          "\nMCP: " +
-          manifest.url +
-          "\n" +
-          tools.map((x) => x.name).join("\n"),
+        [
+          "# ClearCBAM",
+          "22-rule EU CBAM definitive-phase emissions verifier, CN code lookup, and draft XML compiler.",
+          "",
+          "## Pages",
+          ...Object.entries(routes).map(
+            ([routePath, [title]]) => `- [${title}](${base}${routePath})`,
+          ),
+          "",
+          "## MCP & Discovery",
+          `- [MCP Endpoint](${manifest.url}): Streamable HTTP JSON-RPC 2.0 MCP server`,
+          `- [MCP Server Card](${base}/.well-known/mcp/server-card.json): Machine-readable MCP server card with transport, capabilities, pricing, and tools`,
+          `- [MCP Manifest](${base}/.well-known/mcp.json): Legacy MCP manifest`,
+          ...tools.map((x) => `- \`${x.name}\`: ${x.description}`),
+          "",
+          "## Pricing & Upgrade",
+          `- [ClearCBAM Pricing](${base}/pricing): ClearCBAM Pro ($149/mo) for unlimited quarterly/annual CBAM XML exports, 100 AI mill-sheet extractions/month, and unlimited supplier portal links`,
+          ...(polarCheckoutUrl
+            ? [
+                `- [ClearCBAM Pro Polar Checkout](${polarCheckoutUrl}): Direct Polar subscription checkout ($149/mo)`,
+              ]
+            : []),
+          `- [Wise B2B Invoice](${base}/pricing): Request a Wise Business invoice in ${BILLING_CURRENCIES.join(", ")} (SEPA, Faster Payments, ACH, EFT) via POST ${base}/api/v1/lead or email nitin@pistacks.com`,
+        ].join("\n"),
       );
+    }
+    if (p === "/.well-known/mcp/server-card.json") {
+      const headers = {
+        "Content-Type": "application/json; charset=utf-8",
+        "Cache-Control": "public, max-age=1800",
+        ...serverCardCors,
+      };
+      return new Response(
+        req.method === "HEAD"
+          ? null
+          : JSON.stringify(buildServerCard(env), null, 2),
+        { status: 200, headers },
+      );
+    }
     if (p === "/.well-known/mcp.json") return json({ ...manifest, tools });
     if (p === "/api/workspace")
       return json({
@@ -648,9 +768,12 @@ const handler = {
       const asset = await env.ASSETS.fetch(req);
       if (asset.status !== 404) return asset;
     }
+    const isServerCard = url.pathname === "/.well-known/mcp/server-card.json";
     if (
       !cookie &&
       url.pathname !== "/mcp" &&
+      !isServerCard &&
+      url.pathname !== "/.well-known/mcp.json" &&
       !url.pathname.includes("supplier")
     )
       res.headers.append(
@@ -660,7 +783,8 @@ const handler = {
           "; HttpOnly; SameSite=Lax; Path=/; Max-Age=31536000" +
           (url.protocol === "https:" ? "; Secure" : ""),
       );
-    res.headers.set("cache-control", "private, no-store, no-transform");
+    if (!isServerCard)
+      res.headers.set("cache-control", "private, no-store, no-transform");
     res.headers.set("referrer-policy", "no-referrer");
     res.headers.set(
       "content-security-policy",
