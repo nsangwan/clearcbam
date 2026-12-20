@@ -34,10 +34,7 @@ export class CbamWorkspaceDO extends DurableObject<Env> {
       return true;
     }
     if (row.count >= maxRequests) return false;
-    this.sql.exec(
-      "UPDATE rate_limits SET count=count+1 WHERE k=?",
-      key,
-    );
+    this.sql.exec("UPDATE rate_limits SET count=count+1 WHERE k=?", key);
     return true;
   }
   private get(k: string) {
@@ -51,6 +48,29 @@ export class CbamWorkspaceDO extends DurableObject<Env> {
   billing(id: string, time: number, until: number, active = false) {
     if (time <= Number(this.get("time" + id) || 0)) return;
     this.set("time" + id, String(time));
+    return this.setAccess(id, until, active);
+  }
+  polarBilling(
+    id: string,
+    revision: number,
+    time: number,
+    until: number,
+    active: boolean,
+  ) {
+    // RPCs can finish out of order. The ledger revision orders projections,
+    // including those recomputed on a delayed refund or renewal.
+    if (revision <= Number(this.get("revision" + id) || 0)) return;
+    this.set("revision" + id, String(revision));
+    const legacy = Number(this.get("time" + id) || 0);
+    // Legacy revocations win throughout their ambiguous millisecond.
+    if (
+      Math.floor(time / 1000) < legacy ||
+      (Math.floor(time / 1000) === legacy && until)
+    )
+      return;
+    return this.setAccess(id, until, active);
+  }
+  private setAccess(id: string, until: number, active: boolean) {
     this.set("paid" + id, String(until));
     if (active && until > Date.now() && !this.get("converted" + id)) {
       this.set("converted" + id, "1");

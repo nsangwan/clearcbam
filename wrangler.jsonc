@@ -4,7 +4,9 @@
   "compatibility_date": "2026-12-01",
   "compatibility_flags": ["nodejs_compat"],
   "account_id": "ebab7ac149fc15a373ae1a6a7043f8c8",
+  "workers_dev": true,
   "routes": [
+    { "pattern": "clearcbam.pistacks.com", "custom_domain": true },
     { "pattern": "cbam.pistacks.com", "custom_domain": true },
     { "pattern": "cbam.preps.in", "custom_domain": true },
   ],
@@ -20,11 +22,21 @@
       "destination_address": "nitin.sngwn@gmail.com",
     },
   ],
+  "kv_namespaces": [
+    { "binding": "POLAR_EVENTS", "id": "55915d42e043430bb85ecfdde51213f7" },
+  ],
   "durable_objects": {
-    "bindings": [{ "name": "CBAM_DO", "class_name": "CbamWorkspaceDO" }],
+    "bindings": [
+      { "name": "POLAR_LEDGER", "class_name": "PolarLedger" },
+      { "name": "CBAM_DO", "class_name": "CbamWorkspaceDO" },
+    ],
   },
-  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["CbamWorkspaceDO"] }],
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["CbamWorkspaceDO"] },
+    { "tag": "v2", "new_sqlite_classes": ["PolarLedger"] },
+  ],
   "vars": {
+    "POLAR_PRODUCT_PRO": "84887905-9d86-48a0-b220-ac946a31dc88",
     "SENTRY_DSN": "https://132a6a65b8e7dc210032e4596f5ceee4@o4511750465650688.ingest.de.sentry.io/4512593907023952",
     "POLAR_CHECKOUT_URL": "https://buy.polar.sh/polar_cl_0TLl45nKCyjbel3JcqTSnQq6nGcKSaMSOORO73leWmU",
   },

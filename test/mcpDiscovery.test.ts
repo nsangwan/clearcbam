@@ -121,6 +121,13 @@ describe("MCP discovery and conversion surfaces", () => {
     );
     expect(body.example).toEqual(sample);
     expect(body.hint).toContain("direct");
+    for (const field of [
+      "CBAM-11 direct",
+      "CBAM-13 electricity",
+      "CBAM-14 gridFactor",
+      "Never substitute zero",
+    ])
+      expect(body.repairHint).toContain(field);
     expect(body.proUpgrade.checkoutUrl).toContain(env.POLAR_CHECKOUT_URL);
     expect(body.proUpgrade.wiseInvoice).toMatchObject({
       url: primary + "/pricing",
@@ -171,4 +178,21 @@ describe("MCP discovery and conversion surfaces", () => {
     expect(payload.xml).toContain("<QReport>");
     expect(({} as any).polluted).toBeUndefined();
   });
+});
+
+it("rejects empty declaration probes before validation", async () => {
+  for (const args of [{}, []])
+    expect(
+      (await mcpCall("verify_and_compile_cbam_declaration", args)).error.code,
+    ).toBe(-32602);
+});
+
+it("limits batch repair hints to each row's failed fields", async () => {
+  const res = await mcpCall("verify_and_compile_cbam_declaration", [
+    { ...sample, direct: "-1" },
+    { ...sample, electricity: "-1" },
+  ]);
+  const hint = JSON.parse(res.result.content[0].text).repairHint;
+  expect(hint).toMatch(/Row 1 needs CBAM-11 [^.]+\. Row 2 needs CBAM-13 /);
+  expect(hint).not.toContain("CBAM-14");
 });

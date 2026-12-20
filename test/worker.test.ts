@@ -193,14 +193,15 @@ async function sendPolar(
 ) {
   const now = new Date();
   const body = JSON.stringify(event);
-  const sig = signer.sign("event", now, body);
+  const delivery = crypto.randomUUID();
+  const sig = signer.sign(delivery, now, body);
   const ctx = createExecutionContext();
   const response = await worker.fetch(
     new Request("https://cbam.pistacks.com/api/webhooks/polar", {
       method: "POST",
       body,
       headers: {
-        "webhook-id": "event",
+        "webhook-id": delivery,
         "webhook-timestamp": String(Math.floor(+now / 1000)),
         "webhook-signature": valid ? sig : "invalid",
       },
@@ -223,7 +224,13 @@ it.each([
   try {
     const response = await sendPolar(key, new Webhook(key), {
       type,
-      data: { product_id: proProduct },
+      timestamp: new Date().toISOString(),
+      data: {
+        id: crypto.randomUUID(),
+        product_id: proProduct,
+        status: type === "subscription.active" ? "active" : "incomplete",
+        current_period_end: new Date(Date.now() + 86400000).toISOString(),
+      },
     });
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({
@@ -387,7 +394,7 @@ it("MCP lookup", async () =>
 it("rejects invalid licenses", async () =>
   expect((await post("/api/license", { key: "bad" })).status).toBe(403));
 it("rejects unsigned webhook without a secret", async () =>
-  expect((await post("/api/webhooks/polar", {})).status).toBe(503));
+  expect((await post("/api/webhooks/polar", {})).status).toBe(401));
 it("blocks bad XML and emits no file on invalid rows", async () => {
   expect(
     (await post("/api/extract", { text: "<!DOCTYPE x><x/>" })).status,
@@ -640,4 +647,146 @@ it("serves the broker license via GET and HEAD and lists it for discovery", asyn
   const home = await (await get("/")).text();
   expect(home).toContain('href="/b2b-customs-api"');
   expect(home).toContain('data-ops-upgrade="batch-verify"');
+});
+
+it.each(["GET", "HEAD"])(
+  "serves health and rejects webhook %s without cookies",
+  async (method) => {
+    for (const host of [primary, legacy, "https://clearcbam.pistacks.com"]) {
+      for (const path of [
+        "/health",
+        "/.well-known/mcp/server-card.json",
+        "/api/webhooks/polar",
+      ]) {
+        const res = await exports.default.fetch(host + path, { method });
+        expect(res.status).toBe(path.includes("webhooks") ? 405 : 200);
+        expect(res.headers.has("set-cookie")).toBe(false);
+      }
+    }
+  },
+);
+
+it("caps streamed Polar bytes before signature verification", async () => {
+  for (const extra of [0, 1]) {
+    const body = new ReadableStream({
+      start(controller) {
+        controller.enqueue(new Uint8Array(256 * 1024 - 1));
+        controller.enqueue(new Uint8Array(1 + extra));
+        controller.close();
+      },
+    });
+    const req = new Request(primary + "/api/webhooks/polar", {
+      method: "POST",
+      body,
+    });
+    expect(req.headers.has("content-length")).toBe(false);
+    expect(
+      (await worker.fetch(req, env, createExecutionContext())).status,
+    ).toBe(extra ? 413 : 401);
+  }
+});
+
+it("rejects correctly signed messages outside the tolerance without exposing secrets", async () => {
+  const key = "polar_whs_" + crypto.randomUUID();
+  const signer = new Webhook(key, { format: "raw" });
+  for (const delta of [-600, 600]) {
+    const date = new Date(Date.now() + delta * 1000);
+    const res = await worker.fetch(
+      new Request(primary + "/api/webhooks/polar", {
+        method: "POST",
+        body: "{}",
+        headers: {
+          "webhook-id": "msg",
+          "webhook-timestamp": String(Math.floor(+date / 1000)),
+          "webhook-signature": signer.sign("msg", date, "{}"),
+        },
+      }),
+      { ...env, POLAR_WEBHOOK_SECRET: key },
+      createExecutionContext(),
+    );
+    expect(res.status).toBe(401);
+    expect(await res.json()).toEqual({ error: "Invalid signature" });
+  }
+});
+
+it("serializes sub-millisecond changes, linked refunds and stale retries", async () => {
+  const key = "polar_whs_" + crypto.randomUUID(),
+    signer = new Webhook(key, { format: "raw" });
+  const ref = "c".repeat(64),
+    db = env.CBAM_DO.getByName(ref);
+  const send = async (
+    type: string,
+    fraction: string,
+    product = proProduct,
+    orderId = "order1",
+  ) => {
+    const order = type.startsWith("order.");
+    const res = await sendPolar(key, signer, {
+      type,
+      timestamp: "2026-12-01T01:00:00." + fraction + "Z",
+      data: {
+        id: order ? orderId : "sub1",
+        created_at: orderId === "older" ? "2026-11-01T00:00:00Z" : undefined,
+        subscription_id: order ? "sub1" : undefined,
+        product_id: product,
+        status: "trialing",
+        current_period_end: new Date(Date.now() + 86400000).toISOString(),
+        metadata: order ? {} : { reference_id: ref },
+      },
+    });
+    expect(res.status).toBe(200);
+    return (await db.status()).pro;
+  };
+  expect(await send("subscription.revoked", "111111")).toBe(false);
+  expect(await send("subscription.updated", "111112", "foreign")).toBe(false);
+  expect(await send("subscription.updated", "111112")).toBe(true);
+  expect(await send("subscription.revoked", "111110")).toBe(true);
+  expect(await send("order.paid", "111113")).toBe(true);
+  expect(await send("order.refunded", "111114")).toBe(false);
+  expect(await send("subscription.updated", "111114")).toBe(false);
+  expect(await send("subscription.updated", "111113")).toBe(false);
+  expect(await send("subscription.updated", "111115")).toBe(false);
+  expect(await send("order.paid", "111116")).toBe(false);
+  expect(await send("order.paid", "111117", proProduct, "renewal")).toBe(true);
+  expect(await send("order.refunded", "111118", proProduct, "older")).toBe(
+    true,
+  );
+  expect(await send("order.refunded", "111119", proProduct, "renewal")).toBe(
+    false,
+  );
+});
+
+it("preserves legacy millisecond revocations and rejects stale workspace projections", async () => {
+  const db = env.CBAM_DO.getByName("migration");
+  const time = Date.now(),
+    end = time + 86400000;
+  await db.billing("old", time, 0);
+  await db.polarBilling("old", 1, time * 1000 + 999, end, false);
+  expect((await db.status()).pro).toBe(false);
+  await db.polarBilling("old", 3, time * 1000 + 1000, end, false);
+  await db.polarBilling("old", 2, time * 1000 + 1000, 0, false);
+  expect((await db.status()).pro).toBe(true);
+});
+
+it("counts an unreferenced subscription and its payment once in either order", async () => {
+  for (const reverse of [true, false]) {
+    const ledger = env.POLAR_LEDGER.getByName(crypto.randomUUID());
+    const active = {
+      receipt: "a",
+      time: 1001,
+      state: "active",
+      until: Date.now() + 86400000,
+    } as const;
+    const paid = {
+      receipt: "b",
+      time: 1002,
+      state: "paid",
+      order: "o",
+      until: 0,
+    } as const;
+    const [first, second] = reverse ? [paid, active] : [active, paid];
+    expect((await ledger.apply(first))?.converted).toBe(true);
+    expect((await ledger.apply(second))?.converted).toBe(false);
+    expect((await ledger.apply(first))?.converted).toBe(false);
+  }
 });

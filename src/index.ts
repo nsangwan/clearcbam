@@ -2,7 +2,8 @@ export { CbamWorkspaceDO } from "./workspace";
 import registry from "../server.json";
 import * as Sentry from "@sentry/cloudflare";
 import { createHash, randomBytes } from "node:crypto";
-import { Webhook } from "standardwebhooks";
+import { polarWebhook } from "./polar";
+export { PolarLedger } from "./polar";
 import {
   category,
   verifyBatch,
@@ -289,7 +290,7 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
     route: "/mcp",
     context,
   });
-  if (a === undefined || a === null)
+  if (a == null || (typeof a === "object" && !Object.keys(a).length))
     return error(-32602, "Missing arguments", {
       example: name === tools[1].name ? { cn: sample.cn } : sample,
     });
@@ -353,6 +354,21 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
       true,
     );
   }
+  const repairs: Record<string, string> = {
+    "CBAM-11":
+      "direct (tCO2e) from the installation’s direct emissions records",
+    "CBAM-13": "electricity (MWh) from metered consumption for the goods",
+    "CBAM-14":
+      "gridFactor (tCO2e/MWh) from the documented electricity emission factor",
+  };
+  const missing = report.results.flatMap((row, index) => {
+    const fields = row.errors
+      .filter((e) => repairs[e.id])
+      .map((e) => e.id + " " + repairs[e.id]);
+    return fields.length
+      ? ["Row " + (index + 1) + " needs " + fields.join(", ")]
+      : [];
+  });
   reportFailures(ctx, "/mcp", context, report.results);
   if (report.xml && !(await db.reserve()))
     return result({ error: "Monthly export limit reached" }, true);
@@ -361,69 +377,18 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
       ? report
       : {
           ...report,
+          ...(missing.length
+            ? {
+                repairHint:
+                  missing.join(". ") +
+                  ". Use nonnegative decimal strings with up to 10 integer and 9 fractional digits. Omit unit labels. Never substitute zero or sample values for missing evidence.",
+              }
+            : {}),
           hint: "Fix the flagged CBAM rules above. Supply nonnegative decimal strings for direct (tCO2e), electricity (MWh), and gridFactor (tCO2e/MWh).",
           example: sample,
         },
     !report.xml,
   );
-}
-async function billing(
-  request: Request,
-  env: Bindings,
-  raw: string,
-  ctx: OpsContext,
-) {
-  const secret = env.POLAR_WEBHOOK_SECRET;
-  if (!secret) return fail("Webhook unavailable", 503);
-  const headers = Object.fromEntries(request.headers);
-  let event: any;
-  try {
-    event = new Webhook(secret).verify(raw, headers);
-  } catch {
-    try {
-      event = new Webhook(secret, { format: "raw" }).verify(raw, headers);
-    } catch {
-      return fail("Invalid signature", 401);
-    }
-  }
-  const d = event.data,
-    ref = d?.metadata?.reference_id;
-  if (d?.product_id !== "84887905-9d86-48a0-b220-ac946a31dc88")
-    return json({ received: true });
-
-  const isSubscription = event.type?.startsWith("subscription.");
-  const checkoutPaid = (context: string) =>
-    emitOpsEvent(ctx, {
-      kind: "funnel",
-      stage: "checkout_paid",
-      route: "/api/webhooks/polar",
-      context,
-    });
-
-  if (ref == null && (isSubscription || event.type?.startsWith("order."))) {
-    if (event.type === "subscription.active" || event.type === "order.paid")
-      checkoutPaid(event.type);
-    return json({ received: true, mode: "license_key_activation" });
-  }
-
-  if (isSubscription) {
-    const time = Date.parse(event.timestamp);
-    if (!/^[a-f0-9]{64}$/.test(ref) || !d.id || !Number.isFinite(time))
-      return fail("Missing billing reference");
-    const until =
-      ["active", "trialing"].includes(d.status) &&
-      event.type !== "subscription.revoked"
-        ? Date.parse(d.current_period_end)
-        : 0;
-    const converted = await env.CBAM_DO.getByName(ref).billing(
-      d.id,
-      time,
-      until || 0,
-      d.status === "active",
-    );
-    if (converted) checkoutPaid("subscription.active");
-  }
-  return json({ received: true });
 }
 async function license(key: string, db: Stub) {
   if (typeof key !== "string" || !/^CBAM[A-Za-z0-9_-]{8,180}$/.test(key))
@@ -508,7 +473,6 @@ async function route(
       );
     }
   }
-  if (post && p === "/api/webhooks/polar") return billing(req, env, raw, ctx);
   if (post && p === "/mcp") {
     const auth = req.headers.get("authorization");
     if (auth && !(await license(auth.replace(/^Bearer /i, ""), db)))
@@ -807,7 +771,28 @@ const monitored = Sentry.withSentry(
 export default {
   fetch(req: Request, env: Bindings, ctx: ExecutionContext) {
     const url = new URL(req.url);
+    if (url.pathname === "/health" && ["GET", "HEAD"].includes(req.method))
+      return new Response(req.method === "HEAD" ? null : "ok", {
+        headers: { "cache-control": "no-store" },
+      });
+    if (url.pathname === "/api/webhooks/polar")
+      return polarWebhook(req, env, (context) => {
+        if (
+          [base, "https://clearcbam.pistacks.com"].includes(url.origin) &&
+          req.headers.get("x-pistack-internal") !== "1"
+        )
+          emitOpsEvent(
+            { execution: ctx, userAgent: "Polar" },
+            {
+              kind: "funnel",
+              stage: "checkout_paid",
+              route: url.pathname,
+              context,
+            },
+          );
+      });
     if (
+      url.pathname !== "/.well-known/mcp/server-card.json" &&
       url.hostname === "cbam.preps.in" &&
       (req.method === "GET" || req.method === "HEAD")
     )

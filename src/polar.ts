@@ -1,0 +1,267 @@
+import { Webhook } from "standardwebhooks";
+import { DurableObject } from "cloudflare:workers";
+import { createHash } from "node:crypto";
+
+const limit = 256 * 1024;
+
+async function readBody(req: Request) {
+  if (Number(req.headers.get("content-length")) > limit) return null;
+  const reader = req.body?.getReader();
+  if (!reader) return new Uint8Array();
+  const buffer = new Uint8Array(limit);
+  let length = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) return buffer.subarray(0, length);
+    if (length + value.length > limit) {
+      await reader.cancel();
+      return null;
+    }
+    buffer.set(value, length);
+    length += value.length;
+  }
+}
+
+function micros(value: unknown) {
+  const match =
+    typeof value === "string" &&
+    /^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)(?:\.(\d{1,6}))?(Z|[+-]\d\d:\d\d)$/.exec(
+      value,
+    );
+  if (!match) return null;
+  const time =
+    Date.parse(match[1] + match[3]) * 1000 +
+    Number((match[2] ?? "").padEnd(6, "0"));
+  return Number.isSafeInteger(time) && time > 0 ? time : null;
+}
+
+type Access = { time: number; until: number; active: boolean };
+type Change = {
+  receipt: string;
+  ref?: string;
+  order?: string;
+  created?: number;
+  time: number;
+  state: "paid" | "refunded" | "created" | "active" | "trialing" | "revoked";
+  until: number;
+};
+
+// One object per subscription, including its orders, or per standalone order.
+// Synchronous storage makes comparison and updates atomic across deliveries.
+export class PolarLedger extends DurableObject<Env> {
+  apply(change: Change) {
+    const kv = this.ctx.storage.kv;
+    const { time, state, order, until } = change;
+    const ref = kv.get<string>("ref");
+    if (ref && change.ref && ref !== change.ref) return null;
+    const snapshot = (converted: boolean) => ({
+      ref: kv.get<string>("ref"),
+      access: kv.get<Access>("access"),
+      revision: kv.get<number>("revision") ?? 0,
+      converted,
+    });
+    if (kv.get("event:" + change.receipt)) return snapshot(false);
+    kv.put("event:" + change.receipt, true);
+    if (!ref && change.ref) kv.put("ref", change.ref);
+
+    let subscription = kv.get<Access>("subscription");
+    let funding = kv.get<Change>("funding");
+    if (order) {
+      const key = "order:" + order;
+      const prior = kv.get<Change>(key);
+      // Refund delivery time says nothing about which renewal it funded.
+      // A full refund is terminal for that order, even on a late paid retry.
+      if (prior?.state === "refunded" || (prior && state === "created"))
+        return snapshot(false);
+      change.created ??= prior?.created ?? time;
+      kv.put(key, change);
+      if (state === "created") return snapshot(false);
+      if (
+        funding &&
+        funding.order !== order &&
+        (change.created < (funding.created ?? funding.time) ||
+          (change.created === funding.created && funding.state === "refunded"))
+      )
+        return snapshot(false);
+      funding = change;
+      kv.put("funding", funding);
+    } else {
+      if (
+        subscription &&
+        (time < subscription.time ||
+          (time === subscription.time && (until || !subscription.until)))
+      )
+        return snapshot(false);
+      subscription = { time, until, active: state === "active" };
+      kv.put("subscription", subscription);
+    }
+
+    // A metadata update cannot undo a refund. Only a later paid order
+    // releases the block, and access still requires a subscription period.
+    const access =
+      funding?.state === "refunded"
+        ? { time: funding.time, until: 0, active: false }
+        : subscription;
+    if (access) {
+      kv.put("access", access);
+      kv.put("revision", (kv.get<number>("revision") ?? 0) + 1);
+    }
+    const converted =
+      funding?.state !== "refunded" &&
+      (state === "paid" || state === "active") &&
+      !kv.get("converted");
+    if (converted) kv.put("converted", true);
+    // Replays return the latest projection to heal a failed workspace RPC.
+    return snapshot(converted);
+  }
+}
+
+const validId = (id: unknown): id is string =>
+  typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id);
+
+export async function polarWebhook(
+  req: Request,
+  env: Env & { POLAR_WEBHOOK_SECRET?: string },
+  paid: (context: string) => void,
+) {
+  const fail = (status: number, error: string) =>
+    Response.json({ error }, { status });
+  if (req.method !== "POST")
+    return new Response(null, { status: 405, headers: { Allow: "POST" } });
+  const bytes = await readBody(req);
+  if (!bytes) return fail(413, "Too large");
+  const secret = env.POLAR_WEBHOOK_SECRET;
+  const timestamp = req.headers.get("webhook-timestamp") ?? "";
+  const id = req.headers.get("webhook-id");
+  const signature = req.headers.get("webhook-signature");
+  if (!secret || !id || !signature || !/^[1-9]\d{9}$/.test(timestamp))
+    return fail(401, "Invalid signature");
+  try {
+    // Standard Webhooks verifies the original bytes, with a 300s tolerance
+    // and timing-safe HMAC comparison. Polar dashboard secrets are raw.
+    const verifier = secret.startsWith("whsec_")
+      ? new Webhook(secret)
+      : new Webhook(new TextEncoder().encode(secret), { format: "raw" });
+    verifier.verify(
+      bytes,
+      {
+        "webhook-id": id,
+        "webhook-timestamp": timestamp,
+        "webhook-signature": signature,
+      },
+      { jsonParse: false },
+    );
+  } catch {
+    return fail(401, "Invalid signature");
+  }
+
+  let event;
+  try {
+    event = JSON.parse(
+      new TextDecoder("utf-8", { fatal: true, ignoreBOM: false }).decode(bytes),
+    );
+  } catch {
+    return fail(400, "Invalid event");
+  }
+  const type = event?.type;
+  const data = event?.data;
+  if (typeof type !== "string") return fail(400, "Invalid event");
+  const received = () => Response.json({ received: true });
+  const order = ["order.created", "order.paid", "order.refunded"].includes(
+    type,
+  );
+  if (
+    !order &&
+    ![
+      "subscription.created",
+      "subscription.updated",
+      "subscription.active",
+      "subscription.canceled",
+      "subscription.revoked",
+      "subscription.uncanceled",
+      "subscription.past_due",
+    ].includes(type)
+  )
+    return received();
+  if (!env.POLAR_PRODUCT_PRO || data?.product_id !== env.POLAR_PRODUCT_PRO)
+    return received();
+  const ref = data.metadata?.reference_id;
+  if (ref != null && (typeof ref !== "string" || !/^[a-f0-9]{64}$/.test(ref)))
+    return fail(400, "Missing billing reference");
+  const time = micros(event.timestamp);
+  const sub = order ? data.subscription_id : data.id;
+  if (!time || !validId(data.id) || (sub != null && !validId(sub)))
+    return fail(400, "Invalid event");
+  let state: Change["state"];
+  if (order) {
+    state =
+      type === "order.paid"
+        ? "paid"
+        : type === "order.refunded"
+          ? "refunded"
+          : "created";
+    if (
+      state === "refunded" &&
+      (data.status === "partially_refunded" ||
+        (data.status !== "refunded" &&
+          Number.isSafeInteger(data.refunded_amount) &&
+          Number.isSafeInteger(data.total_amount) &&
+          data.refunded_amount < data.total_amount))
+    )
+      return received();
+  } else if (type === "subscription.revoked") state = "revoked";
+  else if (data.status === "active" || data.status === "trialing")
+    state = data.status;
+  else if (
+    [
+      "canceled",
+      "past_due",
+      "unpaid",
+      "incomplete",
+      "incomplete_expired",
+    ].includes(data.status)
+  )
+    state = "revoked";
+  else return fail(400, "Invalid subscription");
+  const end =
+    state === "active" || state === "trialing"
+      ? micros(data.current_period_end)
+      : 0;
+  if (end === null) return fail(400, "Invalid subscription period");
+  const key = sub ? "subscription:" + sub : "order:" + data.id;
+  try {
+    const receipt = createHash("sha256").update(id).digest("hex");
+    const result = await env.POLAR_LEDGER.getByName(key).apply({
+      receipt,
+      ref: ref ?? undefined,
+      time,
+      state,
+      until: Math.floor(end / 1000),
+      order: order ? data.id : undefined,
+      created: order ? (micros(data.created_at) ?? undefined) : undefined,
+    });
+    if (!result) return fail(400, "Conflicting billing reference");
+    const { access, ref: workspace } = result;
+    if (workspace && sub && access) {
+      const converted = await env.CBAM_DO.getByName(workspace).polarBilling(
+        sub,
+        result.revision,
+        access.time,
+        access.until,
+        access.active,
+      );
+      if (converted) paid("subscription.active");
+    }
+    if (!workspace && result.converted)
+      paid(order ? "order.paid" : "subscription.active");
+    // Receipts are diagnostic only. A KV write throttle must not fail fulfillment.
+    await env.POLAR_EVENTS.put(receipt, JSON.stringify({ type, time, state }), {
+      expirationTtl: 30 * 86400,
+    }).catch(() => console.error("Polar receipt storage unavailable"));
+    return workspace
+      ? received()
+      : Response.json({ received: true, mode: "license_key_activation" });
+  } catch {
+    return fail(503, "Billing storage unavailable");
+  }
+}
