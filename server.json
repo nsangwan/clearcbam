@@ -6,16 +6,16 @@
   "version": "1.0.2",
   "icons": [
     {
-      "src": "https://cbam.pistacks.com/logo.png",
+      "src": "https://clearcbam.pistacks.com/logo.png",
       "mimeType": "image/png",
       "sizes": ["512x512"]
     }
   ],
-  "websiteUrl": "https://cbam.pistacks.com",
+  "websiteUrl": "https://clearcbam.pistacks.com",
   "repository": {
     "url": "https://github.com/nsangwan/clearcbam",
     "source": "github",
     "id": "1494914347"
   },
-  "remotes": [{ "type": "streamable-http", "url": "https://cbam.pistacks.com/mcp" }]
+  "remotes": [{ "type": "streamable-http", "url": "https://clearcbam.pistacks.com/mcp" }]
 }

@@ -36,7 +36,7 @@ it.each([
       sendBeacon: webdriver ? undefined : vi.fn(),
     });
     vi.stubGlobal("location", {
-      origin: "https://cbam.pistacks.com",
+      origin: "https://clearcbam.pistacks.com",
       pathname: "/",
       search,
     });

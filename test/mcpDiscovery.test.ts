@@ -3,7 +3,7 @@ import { env, exports } from "cloudflare:workers";
 import registry from "../server.json";
 import { sample } from "../src/verifier";
 
-const primary = "https://cbam.pistacks.com";
+const primary = "https://clearcbam.pistacks.com";
 
 async function mcpCall(name: string, args: unknown, ip = "198.51.100.77") {
   const res = await exports.default.fetch("https://unit.test/mcp", {

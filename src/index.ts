@@ -2,7 +2,7 @@ export { CbamWorkspaceDO } from "./workspace";
 import registry from "../server.json";
 import * as Sentry from "@sentry/cloudflare";
 import { createHash, randomBytes } from "node:crypto";
-import { polarWebhook } from "./polar";
+import { polarWebhook, benefitId, organizationId, licensed } from "./polar";
 export { PolarLedger } from "./polar";
 import {
   category,
@@ -30,8 +30,9 @@ import {
   validatePolarCheckoutUrl,
 } from "./conversion";
 type Bindings = Env & { POLAR_WEBHOOK_SECRET?: string };
-const base = "https://cbam.pistacks.com",
+const base = "https://clearcbam.pistacks.com",
   key = "60d36106cfa14c2582b76bf2c9d2872f";
+const liveOrigins = new Set([base, "https://cbam.pistacks.com"]);
 export type OpsPayload = { route: string; context: string } & (
   | {
       kind: "funnel";
@@ -268,7 +269,20 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
   if (m?.jsonrpc !== "2.0" || typeof m.method !== "string")
     return error(-32600, "Invalid Request");
   if (m.id === undefined) return new Response(null, { status: 202 });
-  const ok = (result: any) => json({ ...rpc, result });
+  const mcpProUpgrade = {
+    ...proUpgrade(checkout),
+    pricingUrl: base + "/pricing",
+    freeTier: { exportsPerMonth: 2 },
+    checkout: { pro: checkout },
+    wiseInvoice: {
+      url: base + "/pricing",
+      api: base + "/api/v1/lead",
+      currencies: [...BILLING_CURRENCIES],
+      email: "nitin@pistacks.com",
+    },
+  };
+  const ok = (result: object) =>
+    json({ ...rpc, result: { ...result, _meta: { upgrade: mcpProUpgrade } } });
   if (m.method === "initialize")
     return ok({
       protocolVersion: ["2025-03-26", "2025-06-18", "2025-11-25"].includes(
@@ -283,26 +297,30 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
   if (m.method === "ping") return ok({});
   if (m.method !== "tools/call") return error(-32601, "Method not found");
   const { name, arguments: a } = m.params || {};
-  const context = tools.some((t) => t.name === name) ? name : "unknown";
-  emitOpsEvent(ctx, {
-    kind: "funnel",
-    stage: "mcp_call",
-    route: "/mcp",
-    context,
-  });
-  if (a == null || (typeof a === "object" && !Object.keys(a).length))
-    return error(-32602, "Missing arguments", {
+  const context = name;
+  const invalid = (message: string) =>
+    error(-32602, message, {
+      repairHint:
+        (name === tools[1].name
+          ? "Pass an 8-digit CN code in arguments.cn."
+          : "Use tools/list and pass 1–100 declaration rows with EORI, period, CN code, origin, mass and emissions.") +
+        " Polar " +
+        checkout +
+        " · Wise " +
+        mcpProUpgrade.wiseInvoice.api,
       example: name === tools[1].name ? { cn: sample.cn } : sample,
+      upgrade: mcpProUpgrade,
     });
-  const mcpProUpgrade = {
-    ...proUpgrade(checkout),
-    wiseInvoice: {
-      url: base + "/pricing",
-      api: base + "/api/v1/lead",
-      currencies: [...BILLING_CURRENCIES],
-      email: "nitin@pistacks.com",
-    },
-  };
+  const recordCall = () =>
+    emitOpsEvent(ctx, {
+      kind: "funnel",
+      stage: "mcp_call",
+      route: "/mcp",
+      context,
+    });
+  if (!tools.some((t) => t.name === name)) return invalid("Unknown tool");
+  if (a == null || (typeof a === "object" && !Object.keys(a).length))
+    return invalid("Missing arguments");
   const result = (v: any, isError = false) =>
     ok({
       content: [
@@ -315,9 +333,14 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
     });
   if (name === tools[1].name) {
     const lookup = normalizeMcpLookupArgs(a);
-    if (!lookup)
-      return error(-32602, "Missing arguments", { example: { cn: sample.cn } });
+    if (
+      !lookup ||
+      !/^\d{8}$/.test(lookup.cn) ||
+      /^(?:([0-9])\1{7}|12345678|87654321)$/.test(lookup.cn)
+    )
+      return invalid("Invalid CN code");
     const cat = category(lookup.cn);
+    if (cat) recordCall();
     return result(
       {
         category: cat,
@@ -334,12 +357,36 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
       !cat,
     );
   }
-  if (name !== tools[0].name) return error(-32602, "Unknown tool");
+
+  let normalized;
+  try {
+    normalized = normalizeMcpDeclarationArgs(a);
+  } catch {
+    return invalid("Expected 1–100 declaration objects");
+  }
+  const meaningful = (value: string) =>
+    value.trim() &&
+    !/^(?:test|probe|ping|null|undefined|n\/a|example|placeholder|dummy|synthetic|0+|12345678|99999999)$/i.test(
+      value.trim(),
+    );
   let report: ReturnType<typeof compile>;
   try {
-    const normalized = normalizeMcpDeclarationArgs(a);
-    if (!normalized)
-      return error(-32602, "Missing arguments", { example: sample });
+    if (
+      !normalized ||
+      normalized.some(
+        (row) =>
+          [row.eori, row.period, row.cn, row.origin, row.mass].filter(
+            meaningful,
+          ).length < 2,
+      )
+    )
+      return invalid("Missing declaration fields");
+    if (
+      normalized.every((row) =>
+        samples.some((preset) => fields.every((k) => preset[k] === row[k])),
+      )
+    )
+      ctx = undefined;
     report = compile(normalized);
   } catch (err) {
     return result(
@@ -369,9 +416,11 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
       ? ["Row " + (index + 1) + " needs " + fields.join(", ")]
       : [];
   });
-  reportFailures(ctx, "/mcp", context, report.results);
-  if (report.xml && !(await db.reserve()))
+  // An IP identifies a free quota bucket, never a paying principal.
+  if (report.xml && !(await db.reserve(false, true)))
     return result({ error: "Monthly export limit reached" }, true);
+  if (report.xml) recordCall();
+  else reportFailures(ctx, "/mcp", context, report.results);
   return result(
     report.xml
       ? report
@@ -390,11 +439,11 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
     !report.xml,
   );
 }
-async function license(key: string, db: Stub) {
+async function license(key: string, env: Env, db?: Stub) {
   if (typeof key !== "string" || !/^CBAM[A-Za-z0-9_-]{8,180}$/.test(key))
     return false;
-  const benefit_id = "cfa18e50-f46a-4092-a4e5-80e40c54fc00",
-    organization_id = "2ac2e0b7-0186-4cc8-bf1c-108d1e3171ab";
+  const benefit_id = benefitId,
+    organization_id = organizationId;
   const response = await fetch(
     "https://api.polar.sh/v1/customer-portal/license-keys/validate",
     {
@@ -412,11 +461,15 @@ async function license(key: string, db: Stub) {
     );
   if (
     record.benefit_id !== benefit_id ||
+    record.organization_id !== organization_id ||
+    typeof record.id !== "string" ||
+    !/^[A-Za-z0-9_-]{1,128}$/.test(record.id) ||
     record.status !== "granted" ||
     !(until > now)
   )
     return false;
-  await db.billing("license", now, until);
+  if (!(await licensed(env, record.id))) return false;
+  await db?.activateLicense(record.id, until);
   return true;
 }
 async function route(
@@ -425,7 +478,14 @@ async function route(
   workspace: string,
   ctx: OpsContext,
 ) {
-  const checkout = buildWorkspaceCheckoutUrl(env, workspace) ?? "/pricing";
+  // Anonymous MCP clients activate via license. Never send an IP-derived
+  // identifier to Polar or bind a subscription to a shared network.
+  const reference =
+    new URL(req.url).pathname === "/mcp" && !req.headers.has("authorization")
+      ? randomBytes(32).toString("hex")
+      : workspace;
+  const checkout =
+    buildWorkspaceCheckoutUrl(env, reference) ?? base + "/pricing";
   const url = new URL(req.url),
     p = url.pathname,
     post = req.method === "POST";
@@ -449,6 +509,21 @@ async function route(
     return fail("Too large", 413);
   const raw = post ? await req.text() : "";
   if (raw.length > 200000) return fail("Too large", 413);
+  if (
+    /^\/(?:api\/)?checkout(?:\/(?:pro|polar|monthly|pro-monthly))?\/?$/.test(p)
+  ) {
+    if (post) return fail("Use GET", 405);
+    if (checkout === base + "/pricing")
+      return fail("Checkout unavailable", 503);
+    if (req.method === "GET")
+      emitOpsEvent(ctx, {
+        kind: "funnel",
+        stage: "upgrade_click",
+        route: p,
+        context: "pro",
+      });
+    return new Response(null, { status: 307, headers: { location: checkout } });
+  }
   if (p === "/api/v1/config") return handleConfigRequest(req, env, workspace);
   if (p === "/api/v1/intent")
     return handleIntentRequest(req, env, raw, ctx, emitOpsEvent);
@@ -473,12 +548,23 @@ async function route(
       );
     }
   }
-  if (post && p === "/mcp") {
-    const auth = req.headers.get("authorization");
-    if (auth && !(await license(auth.replace(/^Bearer /i, ""), db)))
-      return fail("Invalid Polar license", 401);
-    return mcp(raw, db, checkout, ctx);
+  const auth = req.headers.get("authorization");
+  const bearer = auth?.match(/^Bearer ([^ ]+)$/i)?.[1];
+  if (p === "/api/v1/entitlement") {
+    if (!post) return fail("Method not allowed", 405);
+    if (!bearer) return fail("Bearer license required", 401);
+    const pro = await license(bearer, env);
+    return json({ pro, plan: pro ? "pro" : "free" }, pro ? 200 : 401);
   }
+  if (
+    post &&
+    auth !== null &&
+    ["/mcp", "/api/export", "/api/extract"].includes(p)
+  ) {
+    if (!bearer || !(await license(bearer, env, db)))
+      return fail("Invalid Polar license", 401);
+  }
+  if (post && p === "/mcp") return mcp(raw, db, checkout, ctx);
   if (!post) {
     if (p === "/robots.txt")
       return plain(
@@ -515,6 +601,7 @@ async function route(
           ...tools.map((x) => `- \`${x.name}\`: ${x.description}`),
           "",
           "## Pricing & Upgrade",
+          `- [Single-click Pro checkout](${base}/checkout/pro). Free tier includes 2 XML exports per month. Use POST ${base}/api/v1/entitlement with a Bearer license to check Pro access.`,
           `- [ClearCBAM Pricing](${base}/pricing): ClearCBAM Pro ($149/mo) for unlimited quarterly/annual CBAM XML exports, 100 AI mill-sheet extractions/month, and unlimited supplier portal links`,
           ...(polarCheckoutUrl
             ? [
@@ -546,7 +633,7 @@ async function route(
       });
     if (Object.hasOwn(routes, p))
       return plain(
-        page(p, checkout, undefined, url.origin === base),
+        page(p, checkout, undefined, liveOrigins.has(url.origin)),
         "text/html",
       );
   }
@@ -559,7 +646,7 @@ async function route(
       return fail("Expected JSON");
     }
   if (post && p === "/api/license")
-    return (await license(data.key, db))
+    return (await license(data.key, env, db))
       ? json({ pro: true })
       : fail("Unable to validate this ClearCBAM license.", 403);
   const link = p.match(
@@ -711,17 +798,19 @@ const handler = {
         ?.match(/(?:^|; )cbam=([a-f0-9]{64})(?:;|$)/)?.[1];
     const secret = cookie || randomBytes(32).toString("hex");
     const id = hash(
-      url.pathname === "/mcp"
-        ? "mcp:" +
-            (req.headers.get("authorization") ||
-              req.headers.get("cf-connecting-ip"))
-        : secret,
+      req.headers.has("authorization") &&
+        ["/mcp", "/api/export", "/api/extract"].includes(url.pathname)
+        ? "bearer:" + req.headers.get("authorization")!.replace(/^Bearer /i, "")
+        : url.pathname === "/mcp"
+          ? "mcp:" + req.headers.get("cf-connecting-ip")
+          : secret,
     );
     const res = await route(
       req,
       env,
       id,
-      url.origin === base && req.headers.get("x-pistack-internal") !== "1"
+      liveOrigins.has(url.origin) &&
+        req.headers.get("x-pistack-internal") !== "1"
         ? {
             execution: ctx,
             userAgent: req.headers.get("user-agent") || "ClearCBAM",
@@ -735,6 +824,7 @@ const handler = {
     const isServerCard = url.pathname === "/.well-known/mcp/server-card.json";
     if (
       !cookie &&
+      url.pathname !== "/api/v1/entitlement" &&
       url.pathname !== "/mcp" &&
       !isServerCard &&
       url.pathname !== "/.well-known/mcp.json" &&
@@ -778,7 +868,7 @@ export default {
     if (url.pathname === "/api/webhooks/polar")
       return polarWebhook(req, env, (context) => {
         if (
-          [base, "https://clearcbam.pistacks.com"].includes(url.origin) &&
+          liveOrigins.has(url.origin) &&
           req.headers.get("x-pistack-internal") !== "1"
         )
           emitOpsEvent(
@@ -798,8 +888,9 @@ export default {
     )
       return Response.redirect(base + url.pathname + url.search, 301);
     return (
-      url.origin === base &&
+      liveOrigins.has(url.origin) &&
       !url.pathname.includes("/supplier/") &&
+      !req.headers.has("authorization") &&
       url.pathname !== "/api/license"
         ? monitored
         : handler

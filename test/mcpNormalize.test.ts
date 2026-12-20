@@ -314,7 +314,7 @@ describe("MCP payload normalization", () => {
     try {
       const ctx = createExecutionContext();
       await worker.fetch(
-        new Request("https://cbam.pistacks.com/mcp", {
+        new Request("https://clearcbam.pistacks.com/mcp", {
           method: "POST",
           headers: { "X-PiStack-Internal": "1" },
           body: JSON.stringify({

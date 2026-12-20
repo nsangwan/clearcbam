@@ -25,7 +25,7 @@ const post = (path: string, data: any, cookie = "") =>
     body: JSON.stringify(data),
     headers: { cookie },
   });
-const primary = "https://cbam.pistacks.com";
+const primary = "https://clearcbam.pistacks.com";
 const legacy = "https://cbam.preps.in";
 
 it.each(["GET", "HEAD"])(
@@ -197,7 +197,7 @@ async function sendPolar(
   const sig = signer.sign(delivery, now, body);
   const ctx = createExecutionContext();
   const response = await worker.fetch(
-    new Request("https://cbam.pistacks.com/api/webhooks/polar", {
+    new Request("https://clearcbam.pistacks.com/api/webhooks/polar", {
       method: "POST",
       body,
       headers: {
@@ -410,7 +410,7 @@ it.each([
   ["/cement-fertilizer-cbam-validator", 3],
   ["/cn-7318-fasteners-cbam-calculator", 0],
 ] as const)("publishes %s with a passing preset", async (path, preset) => {
-  const url = "https://cbam.pistacks.com" + path;
+  const url = "https://clearcbam.pistacks.com" + path;
   const html = await (await get(path)).text();
   expect(html).toContain(`rel="canonical" href="${url}"`);
   expect(html).toContain(`data-start="${preset}"`);
@@ -458,7 +458,7 @@ it("offers the same Pro deliverables in the report and failed MCP result", async
     expect.stringContaining("2/month"),
     expect.stringContaining("100 AI"),
     expect.stringContaining("/supplier/:token"),
-    expect.stringContaining("https://cbam.pistacks.com/mcp"),
+    expect.stringContaining("https://clearcbam.pistacks.com/mcp"),
   ]);
   for (const item of proUpgrade.deliverables) expect(html).toContain(item);
 });
@@ -475,7 +475,7 @@ it("sends live-only ops events without declaration fields or duplicate rule fail
     const send = async (
       path: string,
       data: unknown,
-      origin = "https://cbam.pistacks.com",
+      origin = "https://clearcbam.pistacks.com",
     ) => {
       const ctx = createExecutionContext();
       await worker.fetch(
@@ -636,13 +636,13 @@ it("serves the broker license via GET and HEAD and lists it for discovery", asyn
     "Free 50-declaration pilot",
     env.POLAR_CHECKOUT_URL,
     batchPath,
-    "https://cbam.pistacks.com/mcp",
+    "https://clearcbam.pistacks.com/mcp",
     "/supplier/:token",
   ])
     expect(html).toContain(value);
   for (const file of ["/sitemap.xml", "/llms.txt"])
     expect(await (await get(file)).text()).toContain(
-      "https://cbam.pistacks.com" + path,
+      "https://clearcbam.pistacks.com" + path,
     );
   const home = await (await get("/")).text();
   expect(home).toContain('href="/b2b-customs-api"');
@@ -652,7 +652,7 @@ it("serves the broker license via GET and HEAD and lists it for discovery", asyn
 it.each(["GET", "HEAD"])(
   "serves health and rejects webhook %s without cookies",
   async (method) => {
-    for (const host of [primary, legacy, "https://clearcbam.pistacks.com"]) {
+    for (const host of [primary, legacy, "https://cbam.pistacks.com"]) {
       for (const path of [
         "/health",
         "/.well-known/mcp/server-card.json",
@@ -789,4 +789,261 @@ it("counts an unreferenced subscription and its payment once in either order", a
     expect((await ledger.apply(second))?.converted).toBe(false);
     expect((await ledger.apply(first))?.converted).toBe(false);
   }
+});
+
+it.each(["/checkout", "/api/checkout"])(
+  "redirects %s to the configured checkout only",
+  async (prefix) => {
+    for (const path of ["", "/pro", "/polar", "/monthly", "/pro-monthly/"]) {
+      const r = await exports.default.fetch(
+        "https://unit.test" +
+          prefix +
+          path +
+          "?reference_id=bad&url=https://example.org",
+        { redirect: "manual" },
+      );
+      expect(r.status).toBe(307);
+      expect(r.headers.get("location")?.split("?")[0]).toBe(
+        env.POLAR_CHECKOUT_URL,
+      );
+      expect(r.headers.get("location")).toMatch(/\?reference_id=[a-f0-9]{64}$/);
+      expect(r.headers.get("cache-control")).toContain("no-store");
+    }
+  },
+);
+
+it("enables the beacon on both live origins only", async () => {
+  for (const host of [
+    primary,
+    "https://cbam.pistacks.com",
+    "https://unit.test",
+  ]) {
+    const html = await (
+      await worker.fetch(
+        new Request(host),
+        Object.assign({}, env, { SENTRY_DSN: "" }),
+        createExecutionContext(),
+      )
+    ).text();
+    expect(html.includes("ops.pistacks.com/beacon.js")).toBe(
+      host !== "https://unit.test",
+    );
+  }
+});
+
+it("keeps discovery, malformed input and synthetic calls out of live telemetry", async () => {
+  const mock = vi
+    .spyOn(globalThis, "fetch")
+    .mockImplementation(async () => new Response());
+  try {
+    const send = async (
+      method: string,
+      args: unknown,
+      name = "lookup_cbam_cn_code_rules",
+    ) => {
+      const ctx = createExecutionContext();
+      const res = await worker.fetch(
+        new Request(primary + "/mcp", {
+          method: "POST",
+          headers: { "cf-connecting-ip": "192.0.2.232" },
+          body: JSON.stringify({
+            jsonrpc: "2.0",
+            id: 7,
+            method,
+            params: { name, arguments: args },
+          }),
+        }),
+        Object.assign({}, env, { SENTRY_DSN: "" }),
+        ctx,
+      );
+      await waitOnExecutionContext(ctx);
+      return res.json<any>();
+    };
+    const upgrade = {
+      price: "$149/mo",
+      freeTier: { exportsPerMonth: 2 },
+      checkoutUrl: expect.stringContaining(env.POLAR_CHECKOUT_URL),
+      wiseInvoice: { api: primary + "/api/v1/lead" },
+    };
+    for (const method of ["initialize", "tools/list"])
+      expect((await send(method, {})).result._meta.upgrade).toMatchObject(
+        upgrade,
+      );
+    for (const args of [
+      null,
+      [],
+      {},
+      { probe: true },
+      { cn: "" },
+      { cn: "test" },
+      { cn: "00000000" },
+      { cn: "12345678" },
+    ]) {
+      expect((await send("tools/call", args)).error).toMatchObject({
+        code: -32602,
+        data: { repairHint: expect.any(String), upgrade },
+      });
+    }
+    for (const name of ["unknown", "verify_and_compile_cbam_declaration"])
+      expect((await send("tools/call", { report: {} }, name)).error.code).toBe(
+        -32602,
+      );
+    for (const args of [
+      { goods: [] },
+      [null],
+      { cn: "12345678", eori: "test", mass: "0" },
+    ]) {
+      const bad = await send(
+        "tools/call",
+        args,
+        "verify_and_compile_cbam_declaration",
+      );
+      expect(bad.error.code).toBe(-32602);
+      expect(bad.error.data.repairHint).toContain(env.POLAR_CHECKOUT_URL);
+    }
+    await send("tools/call", sample, "verify_and_compile_cbam_declaration");
+    expect(mock).not.toHaveBeenCalled();
+    expect(
+      (await send("tools/call", { cn: "76042100" })).result._meta.upgrade,
+    ).toMatchObject(upgrade);
+    expect(mock).toHaveBeenCalledTimes(1);
+  } finally {
+    mock.mockRestore();
+  }
+});
+
+it.each([
+  "order.refunded",
+  "subscription.revoked",
+  "benefit_grant.revoked",
+  "expired",
+])(
+  "enforces %s across bearer lookup, exports, MCP and activated cookies",
+  async (terminal) => {
+    const key = crypto.randomUUID(),
+      signer = new Webhook(key, { format: "raw" });
+    const licenseId = crypto.randomUUID(),
+      sub = crypto.randomUUID(),
+      order = crypto.randomUUID(),
+      grant = crypto.randomUUID();
+    const benefit_id = "cfa18e50-f46a-4092-a4e5-80e40c54fc00",
+      organization_id = "2ac2e0b7-0186-4cc8-bf1c-108d1e3171ab";
+    const mock = vi
+      .spyOn(globalThis, "fetch")
+      .mockImplementation(async (url) =>
+        String(url).startsWith("https://api.polar.sh/")
+          ? Response.json({
+              id: licenseId,
+              status: "granted",
+              benefit_id,
+              organization_id,
+            })
+          : new Response(),
+      );
+    try {
+      const now = Date.now();
+      const send = async (type: string, n: number, extra: object = {}) => {
+        const isGrant = type.startsWith("benefit_"),
+          isOrder = type.startsWith("order.");
+        const data = {
+          id: isGrant ? grant : isOrder ? order : sub,
+          subscription_id: sub,
+          product_id: isGrant ? undefined : proProduct,
+          benefit_id,
+          benefit: { organization_id },
+          is_granted: true,
+          is_revoked: false,
+          properties: { license_key_id: licenseId },
+          status: "active",
+          current_period_end: new Date(now + 86400000).toISOString(),
+          ...extra,
+        };
+        expect(
+          (
+            await sendPolar(key, signer, {
+              type,
+              timestamp: new Date(now + n).toISOString(),
+              data,
+            })
+          ).status,
+        ).toBe(200);
+      };
+      const token = "CBAM" + licenseId;
+      const request = async (
+        path = "/api/v1/entitlement",
+        data: unknown = {},
+      ) =>
+        worker.fetch(
+          new Request("https://unit.test" + path, {
+            method: "POST",
+            headers: { authorization: "Bearer " + token },
+            body: JSON.stringify(data),
+          }),
+          env,
+          createExecutionContext(),
+        );
+      await send("subscription.active", -3);
+      await send("benefit_grant.created", -2, {
+        benefit: { organization_id: "foreign" },
+      });
+      expect((await request()).status).toBe(401);
+      await send("subscription.revoked", -1);
+      await send("benefit_grant.created", 0);
+      await send("subscription.active", 1, { product_id: "other" });
+      expect((await request()).status).toBe(401);
+      await send("subscription.active", 2);
+      await send("order.paid", 3);
+      await send("order.refunded", 4, { status: "partially_refunded" });
+      expect(await (await request()).json()).toEqual({
+        pro: true,
+        plan: "pro",
+      });
+      const activated = await post("/api/license", { key: token });
+      expect(activated.status).toBe(200);
+      const cookie = activated.headers.get("set-cookie")!.split(";")[0];
+      const status = async () =>
+        (
+          await exports.default.fetch("https://unit.test/api/workspace", {
+            headers: { cookie },
+          })
+        ).json<any>();
+      expect((await status()).pro).toBe(true);
+      for (let i = 0; i < 3; i++)
+        expect((await request("/api/export", sample)).status).toBe(200);
+      const call = {
+        jsonrpc: "2.0",
+        id: 1,
+        method: "tools/call",
+        params: {
+          name: "verify_and_compile_cbam_declaration",
+          arguments: sample,
+        },
+      };
+      expect(
+        (await (await request("/mcp", call)).json<any>()).result.isError,
+      ).toBe(false);
+      if (terminal === "expired")
+        await send("subscription.updated", 6, {
+          current_period_end: new Date(now - 1000).toISOString(),
+        });
+      else await send(terminal, 6);
+      await send("benefit_grant.created", 0);
+      await send("subscription.active", 1);
+      expect((await status()).pro).toBe(false);
+      expect((await request()).status).toBe(401);
+      expect((await request("/api/export", sample)).status).toBe(401);
+      expect((await request("/mcp", call)).status).toBe(401);
+    } finally {
+      mock.mockRestore();
+    }
+  },
+);
+
+it("does not share a projected subscription with anonymous MCP clients", async () => {
+  const db = env.CBAM_DO.getByName("network-quota");
+  await db.polarBilling("sub", 1, Date.now() * 1000, Date.now() + 60000, true);
+  expect(await db.reserve(false, true)).toBe(true);
+  expect(await db.reserve(false, true)).toBe(true);
+  expect(await db.reserve(false, true)).toBe(false);
+  expect(await db.reserve()).toBe(true);
 });

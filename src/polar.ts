@@ -2,6 +2,9 @@ import { Webhook } from "standardwebhooks";
 import { DurableObject } from "cloudflare:workers";
 import { createHash } from "node:crypto";
 
+export const organizationId = "2ac2e0b7-0186-4cc8-bf1c-108d1e3171ab";
+export const benefitId = "cfa18e50-f46a-4092-a4e5-80e40c54fc00";
+type Grant = { time: number; license?: string; revoked: boolean };
 const limit = 256 * 1024;
 
 async function readBody(req: Request) {
@@ -38,6 +41,8 @@ function micros(value: unknown) {
 type Access = { time: number; until: number; active: boolean };
 type Change = {
   receipt: string;
+  grant?: Grant;
+  isSubscription?: boolean;
   ref?: string;
   order?: string;
   created?: number;
@@ -49,6 +54,28 @@ type Change = {
 // One object per subscription, including its orders, or per standalone order.
 // Synchronous storage makes comparison and updates atomic across deliveries.
 export class PolarLedger extends DurableObject<Env> {
+  // A grant identifies a license, but only product-scoped billing events
+  // can fund it. Keep the link immutable and read current access on each use.
+  link(target: string) {
+    const kv = this.ctx.storage.kv;
+    const prior = kv.get<string>("target");
+    if (prior && prior !== target) return false;
+    kv.put("target", target);
+    return true;
+  }
+  target() {
+    return this.ctx.storage.kv.get<string>("target");
+  }
+  permits(license: string) {
+    const kv = this.ctx.storage.kv;
+    const grant = kv.get<Grant>("grant");
+    if (!grant || grant.revoked || grant.license !== license) return false;
+    if (kv.get<Access>("subscription"))
+      return (kv.get<Access>("access")?.until ?? 0) > Date.now();
+    return (
+      kv.get<Change>("funding")?.state === "paid" && !kv.get("isSubscription")
+    );
+  }
   apply(change: Change) {
     const kv = this.ctx.storage.kv;
     const { time, state, order, until } = change;
@@ -66,7 +93,17 @@ export class PolarLedger extends DurableObject<Env> {
 
     let subscription = kv.get<Access>("subscription");
     let funding = kv.get<Change>("funding");
-    if (order) {
+    if (change.isSubscription) kv.put("isSubscription", true);
+    let grant = kv.get<Grant>("grant");
+    if (change.grant) {
+      if (
+        grant &&
+        (time < grant.time || (time === grant.time && grant.revoked))
+      )
+        return snapshot(false);
+      grant = change.grant;
+      kv.put("grant", grant);
+    } else if (order) {
       const key = "order:" + order;
       const prior = kv.get<Change>(key);
       // Refund delivery time says nothing about which renewal it funded.
@@ -98,8 +135,9 @@ export class PolarLedger extends DurableObject<Env> {
 
     // A metadata update cannot undo a refund. Only a later paid order
     // releases the block, and access still requires a subscription period.
-    const access =
-      funding?.state === "refunded"
+    const access = grant?.revoked
+      ? { time: grant.time, until: 0, active: false }
+      : funding?.state === "refunded"
         ? { time: funding.time, until: 0, active: false }
         : subscription;
     if (access) {
@@ -167,13 +205,23 @@ export async function polarWebhook(
   const data = event?.data;
   if (typeof type !== "string") return fail(400, "Invalid event");
   const received = () => Response.json({ received: true });
+  const grant = [
+    "benefit_grant.created",
+    "benefit_grant.updated",
+    "benefit_grant.cycled",
+    "benefit_grant.revoked",
+  ].includes(type);
   const order = ["order.created", "order.paid", "order.refunded"].includes(
     type,
   );
   if (
+    !grant &&
     !order &&
     ![
       "subscription.created",
+      "subscription.cycled",
+      "subscription.paused",
+      "subscription.resumed",
       "subscription.updated",
       "subscription.active",
       "subscription.canceled",
@@ -183,17 +231,45 @@ export async function polarWebhook(
     ].includes(type)
   )
     return received();
-  if (!env.POLAR_PRODUCT_PRO || data?.product_id !== env.POLAR_PRODUCT_PRO)
-    return received();
-  const ref = data.metadata?.reference_id;
+  if (!env.POLAR_PRODUCT_PRO || !data) return received();
+  if (grant) {
+    if (
+      data.benefit_id !== benefitId ||
+      data.benefit?.organization_id !== organizationId ||
+      (data.product_id != null && data.product_id !== env.POLAR_PRODUCT_PRO)
+    )
+      return received();
+  } else if (data.product_id !== env.POLAR_PRODUCT_PRO) return received();
+  const ref = grant ? undefined : data.metadata?.reference_id;
   if (ref != null && (typeof ref !== "string" || !/^[a-f0-9]{64}$/.test(ref)))
     return fail(400, "Missing billing reference");
   const time = micros(event.timestamp);
-  const sub = order ? data.subscription_id : data.id;
+  const sub = order || grant ? data.subscription_id : data.id;
   if (!time || !validId(data.id) || (sub != null && !validId(sub)))
     return fail(400, "Invalid event");
   let state: Change["state"];
-  if (order) {
+  let benefit: Grant | undefined;
+  if (grant) {
+    const license = data.properties?.license_key_id;
+    const revoked =
+      type === "benefit_grant.revoked" ||
+      data.is_revoked === true ||
+      data.is_granted === false;
+    if (
+      (!sub && !validId(data.order_id)) ||
+      (!revoked &&
+        (!validId(license) ||
+          data.is_granted !== true ||
+          data.is_revoked !== false))
+    )
+      return fail(400, "Invalid grant");
+    benefit = {
+      time,
+      revoked,
+      license: validId(license) ? license : undefined,
+    };
+    state = revoked ? "revoked" : "created";
+  } else if (order) {
     state =
       type === "order.paid"
         ? "paid"
@@ -209,12 +285,20 @@ export async function polarWebhook(
           data.refunded_amount < data.total_amount))
     )
       return received();
-  } else if (type === "subscription.revoked") state = "revoked";
+  } else if (
+    [
+      "subscription.revoked",
+      "subscription.paused",
+      "subscription.past_due",
+    ].includes(type)
+  )
+    state = "revoked";
   else if (data.status === "active" || data.status === "trialing")
     state = data.status;
   else if (
     [
       "canceled",
+      "paused",
       "past_due",
       "unpaid",
       "incomplete",
@@ -228,11 +312,23 @@ export async function polarWebhook(
       ? micros(data.current_period_end)
       : 0;
   if (end === null) return fail(400, "Invalid subscription period");
-  const key = sub ? "subscription:" + sub : "order:" + data.id;
+  const key = sub
+    ? "subscription:" + sub
+    : "order:" + (grant ? data.order_id : data.id);
   try {
     const receipt = createHash("sha256").update(id).digest("hex");
+    if (
+      benefit?.license &&
+      !benefit.revoked &&
+      !(await env.POLAR_LEDGER.getByName("license:" + benefit.license).link(
+        key,
+      ))
+    )
+      return fail(400, "Conflicting license link");
     const result = await env.POLAR_LEDGER.getByName(key).apply({
       receipt,
+      grant: benefit,
+      isSubscription: !!sub,
       ref: ref ?? undefined,
       time,
       state,
@@ -264,4 +360,9 @@ export async function polarWebhook(
   } catch {
     return fail(503, "Billing storage unavailable");
   }
+}
+
+export async function licensed(env: Env, id: string) {
+  const target = await env.POLAR_LEDGER.getByName("license:" + id).target();
+  return !!target && env.POLAR_LEDGER.getByName(target).permits(id);
 }

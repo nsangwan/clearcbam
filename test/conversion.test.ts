@@ -8,7 +8,7 @@ import worker from "../src/index";
 import { validatePolarCheckoutUrl } from "../src/conversion";
 import { sample } from "../src/verifier";
 
-const LIVE_ORIGIN = "https://cbam.pistacks.com";
+const LIVE_ORIGIN = "https://clearcbam.pistacks.com";
 
 async function runWorker(
   path: string,

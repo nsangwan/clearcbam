@@ -1,3 +1,4 @@
+import { licensed } from "./polar";
 import { DurableObject } from "cloudflare:workers";
 import type { Row } from "./verifier";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
@@ -78,15 +79,32 @@ export class CbamWorkspaceDO extends DurableObject<Env> {
     }
     return false;
   }
-  status() {
+  activateLicense(id: string, until: number) {
+    this.set("licenseId", id);
+    this.set("licenseUntil", String(until));
+  }
+  private async hasLicense() {
+    const license = this.get("licenseId");
+    return (
+      !!license &&
+      Number(this.get("licenseUntil")) > Date.now() &&
+      (await licensed(this.env, license))
+    );
+  }
+  async status() {
+    return this.usage(await this.hasLicense());
+  }
+  private usage(valid: boolean, licenseOnly = false) {
     const month = new Date().toISOString().slice(0, 7);
     const pro =
-      this.sql
-        .exec(
-          "SELECT 1 FROM state WHERE k LIKE 'paid%' AND CAST(v AS INTEGER)>? LIMIT 1",
-          Date.now(),
-        )
-        .toArray().length > 0;
+      valid ||
+      (!licenseOnly &&
+        this.sql
+          .exec(
+            "SELECT 1 FROM state WHERE k LIKE 'paid%' AND k != 'paidlicense' AND CAST(v AS INTEGER)>? LIMIT 1",
+            Date.now(),
+          )
+          .toArray().length > 0);
     return {
       month,
       pro,
@@ -94,8 +112,13 @@ export class CbamWorkspaceDO extends DurableObject<Env> {
       ai: Number(this.get("ai" + month) || 0),
     };
   }
-  reserve(ai = false) {
-    const { month, pro, used, ai: tokens } = this.status();
+  async reserve(ai = false, licenseOnly = false) {
+    const {
+      month,
+      pro,
+      used,
+      ai: tokens,
+    } = this.usage(await this.hasLicense(), licenseOnly);
     if (ai) {
       if (tokens + 8192 > (pro ? 819200 : 16384)) return false;
       this.set("ai" + month, String(tokens + 8192));
