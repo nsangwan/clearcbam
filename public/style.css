@@ -511,7 +511,6 @@ footer b {
   gap: 10px 24px;
   margin-top: 28px;
   font-size: 14px;
-  text-decoration: underline;
 }
 .modes {
   display: flex;
