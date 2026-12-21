@@ -41,8 +41,7 @@ export type OpsPayload = { route: string; context: string } & (
         | "real_run"
         | "mcp_call"
         | "upgrade_click"
-        | "lead_intent"
-        | "checkout_paid";
+        | "lead_intent";
     }
   | {
       kind: "friction";
@@ -875,21 +874,12 @@ export default {
         headers: { "cache-control": "no-store" },
       });
     if (url.pathname === "/api/webhooks/polar")
-      return polarWebhook(req, env, (context) => {
-        if (
-          liveOrigins.has(url.origin) &&
-          req.headers.get("x-pistack-internal") !== "1"
-        )
-          emitOpsEvent(
-            { execution: ctx, userAgent: "Polar" },
-            {
-              kind: "funnel",
-              stage: "checkout_paid",
-              route: url.pathname,
-              context,
-            },
-          );
-      });
+      return polarWebhook(
+        req,
+        env,
+        liveOrigins.has(url.origin) &&
+          req.headers.get("x-pistack-internal") !== "1",
+      );
     if (
       url.pathname !== "/.well-known/mcp/server-card.json" &&
       url.hostname === "cbam.preps.in" &&

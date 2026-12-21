@@ -54,6 +54,53 @@ type Change = {
 // One object per subscription, including its orders, or per standalone order.
 // Synchronous storage makes comparison and updates atomic across deliveries.
 export class PolarLedger extends DurableObject<Env> {
+  // Dedicated paid:<order> objects share the binding, never the subscription
+  // alarm. Persist the first wakeup and dedup marker in one transaction.
+  async queuePaid() {
+    await this.ctx.storage.transaction(async (tx) => {
+      if (await tx.get("delivery")) return;
+      await tx.put("delivery", { attempts: 0 });
+      await tx.setAlarm(Date.now() + 1000);
+    });
+  }
+
+  async alarm() {
+    const storage = this.ctx.storage;
+    const delivery = storage.kv.get<{ attempts: number } | "sent">("delivery");
+    if (!delivery || delivery === "sent") return;
+    // Arm before network I/O so even an interrupted attempt has a retry.
+    const delay = Math.min(3600, 30 * 2 ** delivery.attempts);
+    storage.kv.put("delivery", { attempts: delivery.attempts + 1 });
+    await storage.setAlarm(Date.now() + delay * 1000);
+    try {
+      const response = await fetch("https://ops.pistacks.com/v1/event", {
+        method: "POST",
+        redirect: "manual",
+        signal: AbortSignal.timeout(5000),
+        headers: {
+          "content-type": "application/json",
+          "user-agent": "ClearCBAM/1.0",
+          "idempotency-key": this.ctx.id.toString(),
+        },
+        body: JSON.stringify({
+          app: "clearcbam",
+          kind: "funnel",
+          stage: "checkout_paid",
+          isBot: false,
+          route: "/api/webhooks/polar",
+          context: "order.paid",
+        }),
+      });
+      // A cleanup failure must not retry an acknowledged payment.
+      await response.body?.cancel().catch(() => undefined);
+      if (!response.ok) return; // Includes redirects. Never follow them.
+    } catch {
+      return;
+    }
+    storage.kv.put("delivery", "sent");
+    await storage.deleteAlarm();
+  }
+
   // A grant identifies a license, but only product-scoped billing events
   // can fund it. Keep the link immutable and read current access on each use.
   link(target: string) {
@@ -81,13 +128,12 @@ export class PolarLedger extends DurableObject<Env> {
     const { time, state, order, until } = change;
     const ref = kv.get<string>("ref");
     if (ref && change.ref && ref !== change.ref) return null;
-    const snapshot = (converted: boolean) => ({
+    const snapshot = () => ({
       ref: kv.get<string>("ref"),
       access: kv.get<Access>("access"),
       revision: kv.get<number>("revision") ?? 0,
-      converted,
     });
-    if (kv.get("event:" + change.receipt)) return snapshot(false);
+    if (kv.get("event:" + change.receipt)) return snapshot();
     kv.put("event:" + change.receipt, true);
     if (!ref && change.ref) kv.put("ref", change.ref);
 
@@ -100,7 +146,7 @@ export class PolarLedger extends DurableObject<Env> {
         grant &&
         (time < grant.time || (time === grant.time && grant.revoked))
       )
-        return snapshot(false);
+        return snapshot();
       grant = change.grant;
       kv.put("grant", grant);
     } else if (order) {
@@ -109,17 +155,17 @@ export class PolarLedger extends DurableObject<Env> {
       // Refund delivery time says nothing about which renewal it funded.
       // A full refund is terminal for that order, even on a late paid retry.
       if (prior?.state === "refunded" || (prior && state === "created"))
-        return snapshot(false);
+        return snapshot();
       change.created ??= prior?.created ?? time;
       kv.put(key, change);
-      if (state === "created") return snapshot(false);
+      if (state === "created") return snapshot();
       if (
         funding &&
         funding.order !== order &&
         (change.created < (funding.created ?? funding.time) ||
           (change.created === funding.created && funding.state === "refunded"))
       )
-        return snapshot(false);
+        return snapshot();
       funding = change;
       kv.put("funding", funding);
     } else {
@@ -128,7 +174,7 @@ export class PolarLedger extends DurableObject<Env> {
         (time < subscription.time ||
           (time === subscription.time && (until || !subscription.until)))
       )
-        return snapshot(false);
+        return snapshot();
       subscription = { time, until, active: state === "active" };
       kv.put("subscription", subscription);
     }
@@ -144,13 +190,8 @@ export class PolarLedger extends DurableObject<Env> {
       kv.put("access", access);
       kv.put("revision", (kv.get<number>("revision") ?? 0) + 1);
     }
-    const converted =
-      funding?.state !== "refunded" &&
-      (state === "paid" || state === "active") &&
-      !kv.get("converted");
-    if (converted) kv.put("converted", true);
     // Replays return the latest projection to heal a failed workspace RPC.
-    return snapshot(converted);
+    return snapshot();
   }
 }
 
@@ -160,7 +201,7 @@ const validId = (id: unknown): id is string =>
 export async function polarWebhook(
   req: Request,
   env: Env & { POLAR_WEBHOOK_SECRET?: string },
-  paid: (context: string) => void,
+  trackPaid: boolean,
 ) {
   const fail = (status: number, error: string) =>
     Response.json({ error }, { status });
@@ -174,24 +215,27 @@ export async function polarWebhook(
   const signature = req.headers.get("webhook-signature");
   if (!secret || !id || !signature || !/^[1-9]\d{9}$/.test(timestamp))
     return fail(401, "Invalid signature");
-  try {
-    // Standard Webhooks verifies the original bytes, with a 300s tolerance
-    // and timing-safe HMAC comparison. Polar dashboard secrets are raw.
-    const verifier = secret.startsWith("whsec_")
-      ? new Webhook(secret)
-      : new Webhook(new TextEncoder().encode(secret), { format: "raw" });
-    verifier.verify(
-      bytes,
-      {
-        "webhook-id": id,
-        "webhook-timestamp": timestamp,
-        "webhook-signature": signature,
-      },
-      { jsonParse: false },
-    );
-  } catch {
-    return fail(401, "Invalid signature");
-  }
+  // Standard Webhooks checks the original bytes, HMAC in constant time and
+  // a 300s clock tolerance. A literal dashboard key may also start with whsec_.
+  const headers = {
+    "webhook-id": id,
+    "webhook-timestamp": timestamp,
+    "webhook-signature": signature.trim().replace(/,\s*(?=v\d+,)|\s+/g, " "),
+  };
+  const verified = (secret.startsWith("whsec_") ? [false, true] : [true]).some(
+    (raw) => {
+      try {
+        const verifier = raw
+          ? new Webhook(new TextEncoder().encode(secret), { format: "raw" })
+          : new Webhook(secret);
+        verifier.verify(bytes, headers, { jsonParse: false });
+        return true;
+      } catch {
+        return false;
+      }
+    },
+  );
+  if (!verified) return fail(401, "Invalid signature");
 
   let event;
   try {
@@ -339,17 +383,17 @@ export async function polarWebhook(
     if (!result) return fail(400, "Conflicting billing reference");
     const { access, ref: workspace } = result;
     if (workspace && sub && access) {
-      const converted = await env.CBAM_DO.getByName(workspace).polarBilling(
+      await env.CBAM_DO.getByName(workspace).polarBilling(
         sub,
         result.revision,
         access.time,
         access.until,
         access.active,
       );
-      if (converted) paid("subscription.active");
     }
-    if (!workspace && result.converted)
-      paid(order ? "order.paid" : "subscription.active");
+    // Replays also enqueue to heal an interrupted handoff after fulfillment.
+    if (trackPaid && type === "order.paid")
+      await env.POLAR_LEDGER.getByName("paid:" + data.id).queuePaid();
     // Receipts are diagnostic only. A KV write throttle must not fail fulfillment.
     await env.POLAR_EVENTS.put(receipt, JSON.stringify({ type, time, state }), {
       expirationTtl: 30 * 86400,

@@ -2,6 +2,7 @@ import { expect, it, vi } from "vitest";
 import { env, exports } from "cloudflare:workers";
 import {
   createExecutionContext,
+  runDurableObjectAlarm,
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { Webhook } from "standardwebhooks";
@@ -203,7 +204,9 @@ async function sendPolar(
       headers: {
         "webhook-id": delivery,
         "webhook-timestamp": String(Math.floor(+now / 1000)),
-        "webhook-signature": valid ? sig : "invalid",
+        "webhook-signature": valid
+          ? "v1,invalid v2,ignored,v1,invalid " + sig
+          : "invalid",
       },
     }),
     Object.assign({}, env, { SENTRY_DSN: "", POLAR_WEBHOOK_SECRET: key }),
@@ -214,19 +217,20 @@ async function sendPolar(
 }
 
 it.each([
-  ["subscription.active", true],
+  ["subscription.active", false],
   ["order.paid", true],
   ["subscription.created", false],
   ["order.created", false],
 ] as const)("accepts a standard Checkout Link %s", async (type, paid) => {
   const key = "whsec_" + btoa(crypto.randomUUID());
   const mock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  const id = crypto.randomUUID();
   try {
     const response = await sendPolar(key, new Webhook(key), {
       type,
       timestamp: new Date().toISOString(),
       data: {
-        id: crypto.randomUUID(),
+        id,
         product_id: proProduct,
         status: type === "subscription.active" ? "active" : "incomplete",
         current_period_end: new Date(Date.now() + 86400000).toISOString(),
@@ -237,12 +241,16 @@ it.each([
       received: true,
       mode: "license_key_activation",
     });
+    expect(
+      await runDurableObjectAlarm(env.POLAR_LEDGER.getByName("paid:" + id)),
+    ).toBe(paid);
     expect(mock).toHaveBeenCalledTimes(paid ? 1 : 0);
     if (paid) {
       const [url, init] = mock.mock.calls[0];
-      expect(url).toBe("https://ops.pistacks.com/v1/ingest");
+      expect(url).toBe("https://ops.pistacks.com/v1/event");
       expect(JSON.parse(String(init?.body))).toMatchObject({
         stage: "checkout_paid",
+        isBot: false,
         context: type,
       });
     }
@@ -318,14 +326,7 @@ it("HMAC subscription, replay and revoke", async () => {
     await send("canceled", t + 2);
     await send("active", t);
     expect((await db.status()).pro).toBe(false);
-    expect(mock).toHaveBeenCalledTimes(1);
-    expect(JSON.parse(String(mock.mock.calls[0][1]?.body))).toEqual({
-      app: "clearcbam",
-      kind: "funnel",
-      stage: "checkout_paid",
-      route: "/api/webhooks/polar",
-      context: "subscription.active",
-    });
+    expect(mock).not.toHaveBeenCalled();
   } finally {
     mock.mockRestore();
   }
@@ -766,26 +767,73 @@ it("preserves legacy millisecond revocations and rejects stale workspace project
   expect((await db.status()).pro).toBe(true);
 });
 
-it("counts an unreferenced subscription and its payment once in either order", async () => {
-  for (const reverse of [true, false]) {
-    const ledger = env.POLAR_LEDGER.getByName(crypto.randomUUID());
-    const active = {
-      receipt: "a",
-      time: 1001,
-      state: "active",
-      until: Date.now() + 86400000,
-    } as const;
-    const paid = {
-      receipt: "b",
-      time: 1002,
-      state: "paid",
-      order: "o",
-      until: 0,
-    } as const;
-    const [first, second] = reverse ? [paid, active] : [active, paid];
-    expect((await ledger.apply(first))?.converted).toBe(true);
-    expect((await ledger.apply(second))?.converted).toBe(false);
-    expect((await ledger.apply(first))?.converted).toBe(false);
+it("accepts literal prefixed and UTF-8 keys for unhandled signed events", async () => {
+  for (const key of [
+    "whsec_" + btoa(crypto.randomUUID()),
+    "clé-" + crypto.randomUUID(),
+  ]) {
+    const signer = new Webhook(new TextEncoder().encode(key), {
+      format: "raw",
+    });
+    expect(
+      (await sendPolar(key, signer, { type: "customer.updated" })).status,
+    ).toBe(200);
+  }
+});
+
+it("deduplicates concurrent paid orders and retries independently of workspace access", async () => {
+  const key = "whsec_" + btoa(crypto.randomUUID());
+  const signer = new Webhook(key);
+  const ref = "d".repeat(64);
+  const sub = crypto.randomUUID();
+  const order = crypto.randomUUID();
+  const send = (id: string, type = "order.paid") =>
+    sendPolar(key, signer, {
+      type,
+      timestamp: new Date().toISOString(),
+      data: {
+        id,
+        subscription_id: sub,
+        product_id: proProduct,
+        metadata: { reference_id: ref },
+        status: "active",
+        current_period_end: new Date(Date.now() + 86400000).toISOString(),
+      },
+    });
+  const cancel = vi.fn();
+  const mock = vi
+    .spyOn(globalThis, "fetch")
+    .mockResolvedValueOnce(new Response(null, { status: 503 }))
+    .mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValueOnce(
+      new Response(new ReadableStream({ cancel }), { status: 302 }),
+    )
+    .mockImplementation(async () => new Response(null, { status: 202 }));
+  try {
+    expect((await send(sub, "subscription.active")).status).toBe(200);
+    const responses = await Promise.all([send(order), send(order)]);
+    expect(responses.map((r) => r.status)).toEqual([200, 200]);
+    const ledger = env.POLAR_LEDGER.getByName("paid:" + order);
+    expect(mock).not.toHaveBeenCalled();
+    for (let attempt = 1; attempt <= 4; attempt++) {
+      expect(await runDurableObjectAlarm(ledger)).toBe(true);
+      expect(mock).toHaveBeenCalledTimes(attempt);
+      expect((await env.CBAM_DO.getByName(ref).status()).pro).toBe(true);
+      expect((await send(order)).status).toBe(200);
+    }
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(mock.mock.calls[2][1]?.redirect).toBe("manual");
+    expect(await runDurableObjectAlarm(ledger)).toBe(false);
+    const renewal = crypto.randomUUID();
+    expect((await send(renewal)).status).toBe(200);
+    expect(
+      await runDurableObjectAlarm(
+        env.POLAR_LEDGER.getByName("paid:" + renewal),
+      ),
+    ).toBe(true);
+    expect(mock).toHaveBeenCalledTimes(5);
+  } finally {
+    mock.mockRestore();
   }
 });
 
