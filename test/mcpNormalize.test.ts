@@ -288,7 +288,7 @@ describe("MCP payload normalization", () => {
     expect(mismatched.result.isError).toBe(true);
     const body = JSON.parse(mismatched.result.content[0].text);
     expect(body.error).toContain("Group by EORI");
-    expect(body.proUpgrade.checkoutUrl).toContain(env.POLAR_CHECKOUT_URL);
+    expect(body.proUpgrade.checkoutUrl).toContain("https://clearcbam.pistacks.com/checkout/pro");
   });
 
   it("exposes copy-pasteable examples in tools/list and suppresses ops events on X-PiStack-Internal: 1", async () => {

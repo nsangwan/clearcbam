@@ -7,6 +7,7 @@ export { PolarLedger } from "./polar";
 import {
   category,
   verifyBatch,
+  isSampleRow,
   check,
   extract,
   fields,
@@ -27,7 +28,6 @@ import {
   handleConfigRequest,
   handleIntentRequest,
   handleLeadRequest,
-  validatePolarCheckoutUrl,
 } from "./conversion";
 type Bindings = Env & { POLAR_WEBHOOK_SECRET?: string };
 const base = "https://clearcbam.pistacks.com",
@@ -109,8 +109,8 @@ const serverCardCors = {
   "Access-Control-Allow-Headers":
     "Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version",
 };
-function buildServerCard(env: Bindings) {
-  const polarCheckoutUrl = validatePolarCheckoutUrl(env.POLAR_CHECKOUT_URL);
+const checkout = base + "/checkout/pro";
+function buildServerCard() {
   return {
     serverInfo: {
       name: registry.name,
@@ -144,7 +144,7 @@ function buildServerCard(env: Bindings) {
         "Free 22-rule EU CBAM emissions verification, CN code lookup, and 2 draft XML exports/month.",
       proPlan: "ClearCBAM Pro ($149/mo)",
       pricingUrl: base + "/pricing",
-      ...(polarCheckoutUrl ? { checkoutUrl: polarCheckoutUrl } : {}),
+      checkoutUrl: checkout,
       wiseInvoiceUrl: base + "/pricing",
       wiseInvoiceApi: base + "/api/v1/lead",
       currencies: [...BILLING_CURRENCIES],
@@ -246,7 +246,7 @@ const tools = [
   },
 ];
 type Stub = DurableObjectStub<import("./workspace").CbamWorkspaceDO>;
-async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
+async function mcp(body: string, db: Stub, ctx: OpsContext) {
   let m;
   try {
     m = JSON.parse(body);
@@ -281,8 +281,14 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
       email: "nitin@pistacks.com",
     },
   };
-  const ok = (result: object) =>
-    json({ ...rpc, result: { ...result, _meta: { upgrade: mcpProUpgrade } } });
+  const metadata = (repairHint: string) => ({
+    upgrade: mcpProUpgrade,
+    repairHint,
+  });
+  const ok = (
+    result: object,
+    repairHint = "Use tools/list to check required arguments before calling a tool.",
+  ) => json({ ...rpc, result: { ...result, _meta: metadata(repairHint) } });
   if (m.method === "initialize")
     return ok({
       protocolVersion: ["2025-03-26", "2025-06-18", "2025-11-25"].includes(
@@ -298,19 +304,22 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
   if (m.method !== "tools/call") return error(-32601, "Method not found");
   const { name, arguments: a } = m.params || {};
   const context = name;
-  const invalid = (message: string) =>
-    error(-32602, message, {
-      repairHint:
-        (name === tools[1].name
-          ? "Pass an 8-digit CN code in arguments.cn."
-          : "Use tools/list and pass 1–100 declaration rows with EORI, period, CN code, origin, mass and emissions.") +
-        " Polar " +
-        checkout +
-        " · Wise " +
-        mcpProUpgrade.wiseInvoice.api,
+  const invalid = (message: string) => {
+    const repairHint =
+      (name === tools[1].name
+        ? "Pass an 8-digit CN code in arguments.cn."
+        : "Use tools/list and pass 1–100 declaration rows with EORI, period, CN code, origin, mass and emissions.") +
+      " Polar " +
+      checkout +
+      " · Wise " +
+      mcpProUpgrade.wiseInvoice.api;
+    return error(-32602, message, {
+      _meta: metadata(repairHint),
+      repairHint,
       example: name === tools[1].name ? { cn: sample.cn } : sample,
       upgrade: mcpProUpgrade,
     });
+  };
   const recordCall = () =>
     emitOpsEvent(ctx, {
       kind: "funnel",
@@ -322,15 +331,18 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
   if (a == null || (typeof a === "object" && !Object.keys(a).length))
     return invalid("Missing arguments");
   const result = (v: any, isError = false) =>
-    ok({
-      content: [
-        {
-          type: "text",
-          text: JSON.stringify({ ...v, proUpgrade: mcpProUpgrade }),
-        },
-      ],
-      isError,
-    });
+    ok(
+      {
+        content: [
+          {
+            type: "text",
+            text: JSON.stringify({ ...v, proUpgrade: mcpProUpgrade }),
+          },
+        ],
+        isError,
+      },
+      v.repairHint ?? v.hint ?? v.error,
+    );
   if (name === tools[1].name) {
     const lookup = normalizeMcpLookupArgs(a);
     if (
@@ -358,7 +370,7 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
     );
   }
 
-  let normalized;
+  let normalized, sampleOnly;
   try {
     normalized = normalizeMcpDeclarationArgs(a);
   } catch {
@@ -381,12 +393,8 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
       )
     )
       return invalid("Missing declaration fields");
-    if (
-      normalized.every((row) =>
-        samples.some((preset) => fields.every((k) => preset[k] === row[k])),
-      )
-    )
-      ctx = undefined;
+    sampleOnly = normalized.every(isSampleRow);
+    if (sampleOnly) ctx = undefined;
     report = compile(normalized);
   } catch (err) {
     return result(
@@ -417,7 +425,7 @@ async function mcp(body: string, db: Stub, checkout: string, ctx: OpsContext) {
       : [];
   });
   // An IP identifies a free quota bucket, never a paying principal.
-  if (report.xml && !(await db.reserve(false, true)))
+  if (report.xml && !sampleOnly && !(await db.reserve(false, true)))
     return result({ error: "Monthly export limit reached" }, true);
   if (report.xml) recordCall();
   else reportFailures(ctx, "/mcp", context, report.results);
@@ -478,14 +486,6 @@ async function route(
   workspace: string,
   ctx: OpsContext,
 ) {
-  // Anonymous MCP clients activate via license. Never send an IP-derived
-  // identifier to Polar or bind a subscription to a shared network.
-  const reference =
-    new URL(req.url).pathname === "/mcp" && !req.headers.has("authorization")
-      ? randomBytes(32).toString("hex")
-      : workspace;
-  const checkout =
-    buildWorkspaceCheckoutUrl(env, reference) ?? base + "/pricing";
   const url = new URL(req.url),
     p = url.pathname,
     post = req.method === "POST";
@@ -513,18 +513,25 @@ async function route(
     /^\/(?:api\/)?checkout(?:\/(?:pro|polar|monthly|pro-monthly))?\/?$/.test(p)
   ) {
     if (post) return fail("Use GET", 405);
-    if (checkout === base + "/pricing")
-      return fail("Checkout unavailable", 503);
-    if (req.method === "GET")
+    const destination = buildWorkspaceCheckoutUrl(env, workspace);
+    if (req.method === "GET" && url.searchParams.get("internal") !== "1")
       emitOpsEvent(ctx, {
         kind: "funnel",
         stage: "upgrade_click",
         route: p,
         context: "pro",
       });
-    return new Response(null, { status: 307, headers: { location: checkout } });
+    if (!destination)
+      return plain(
+        page("/pricing", "", undefined, liveOrigins.has(url.origin)),
+        "text/html",
+      );
+    return new Response(null, {
+      status: 307,
+      headers: { location: destination },
+    });
   }
-  if (p === "/api/v1/config") return handleConfigRequest(req, env, workspace);
+  if (p === "/api/v1/config") return handleConfigRequest(req, env);
   if (p === "/api/v1/intent")
     return handleIntentRequest(req, env, raw, ctx, emitOpsEvent);
   if (p === "/api/v1/lead")
@@ -540,7 +547,13 @@ async function route(
       type === "application/json" ||
       (type !== "text/csv" && /^\s*[\[{]/.test(raw));
     try {
-      const batch = verifyBatch(raw, jsonBody);
+      const { sampleOnly, ...batch } = verifyBatch(raw, jsonBody);
+      emitOpsEvent(ctx, {
+        kind: "funnel",
+        stage: sampleOnly ? "sample_run" : "real_run",
+        route: p,
+        context: batch.flagged ? "batch fail" : "batch pass",
+      });
       return json({ ...batch, proUpgrade: proUpgrade(checkout) });
     } catch {
       return fail(
@@ -564,7 +577,7 @@ async function route(
     if (!bearer || !(await license(bearer, env, db)))
       return fail("Invalid Polar license", 401);
   }
-  if (post && p === "/mcp") return mcp(raw, db, checkout, ctx);
+  if (post && p === "/mcp") return mcp(raw, db, ctx);
   if (!post) {
     if (p === "/robots.txt")
       return plain(
@@ -583,7 +596,6 @@ async function route(
       );
     if (p === "/" + key + ".txt") return plain(key);
     if (p === "/llms.txt") {
-      const polarCheckoutUrl = validatePolarCheckoutUrl(env.POLAR_CHECKOUT_URL);
       return plain(
         [
           "# ClearCBAM",
@@ -603,11 +615,6 @@ async function route(
           "## Pricing & Upgrade",
           `- [Single-click Pro checkout](${base}/checkout/pro). Free tier includes 2 XML exports per month. Use POST ${base}/api/v1/entitlement with a Bearer license to check Pro access.`,
           `- [ClearCBAM Pricing](${base}/pricing): ClearCBAM Pro ($149/mo) for unlimited quarterly/annual CBAM XML exports, 100 AI mill-sheet extractions/month, and unlimited supplier portal links`,
-          ...(polarCheckoutUrl
-            ? [
-                `- [ClearCBAM Pro Polar Checkout](${polarCheckoutUrl}): Direct Polar subscription checkout ($149/mo)`,
-              ]
-            : []),
           `- [Wise B2B Invoice](${base}/pricing): Request a Wise Business invoice in ${BILLING_CURRENCIES.join(", ")} (SEPA, Faster Payments, ACH, EFT) via POST ${base}/api/v1/lead or email nitin@pistacks.com`,
         ].join("\n"),
       );
@@ -621,7 +628,7 @@ async function route(
       return new Response(
         req.method === "HEAD"
           ? null
-          : JSON.stringify(buildServerCard(env), null, 2),
+          : JSON.stringify(buildServerCard(), null, 2),
         { status: 200, headers },
       );
     }
@@ -633,7 +640,7 @@ async function route(
       });
     if (Object.hasOwn(routes, p))
       return plain(
-        page(p, checkout, undefined, liveOrigins.has(url.origin)),
+        page(p, "/checkout/pro", undefined, liveOrigins.has(url.origin)),
         "text/html",
       );
   }
@@ -757,7 +764,8 @@ async function route(
       rows.length === 1
         ? samples.findIndex((s) => fields.every((k) => s[k] === rows[0][k]))
         : -1;
-    const stage = preset >= 0 ? "sample_run" : "real_run";
+    const sampleOnly = rows.every(isSampleRow);
+    const stage = sampleOnly ? "sample_run" : "real_run";
     const source = req.headers.get("x-cbam-source");
     const pagePath = req.headers.get("x-cbam-page") || "";
     const context = [
@@ -768,13 +776,14 @@ async function route(
       source === "edit"
         ? source
         : "direct",
-      preset >= 0 ? "sample-" + preset : "custom",
+      preset >= 0 ? "sample-" + preset : sampleOnly ? "samples" : "custom",
       report.xml ? "pass" : "fail",
     ].join(" ");
-    emitOpsEvent(ctx, { kind: "funnel", stage, route: p, context });
+    if (!(sampleOnly && source === "auto" && p === "/api/verify"))
+      emitOpsEvent(ctx, { kind: "funnel", stage, route: p, context });
     reportFailures(ctx, p, context, report.results);
     if (p === "/api/export" && report.xml) {
-      if (!(await db.reserve()))
+      if (!sampleOnly && !(await db.reserve()))
         return fail(
           "Two free declarations exported this month. Upgrade to Pro for more.",
           429,

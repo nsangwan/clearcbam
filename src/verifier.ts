@@ -252,6 +252,9 @@ function parseRecords(s: string, batch = false) {
   );
 }
 
+export const isSampleRow = (row: Row) =>
+  samples.some((preset) => fields.every((key) => preset[key] === row[key]));
+
 export function verifyBatch(raw: string, jsonBody: boolean) {
   let rows: Row[];
   if (jsonBody) {
@@ -273,6 +276,7 @@ export function verifyBatch(raw: string, jsonBody: boolean) {
     ...check(row),
   }));
   return {
+    sampleOnly: rows.every(isSampleRow),
     results,
     total: D.sum(...results.map((r) => r.total)).toFixed(),
     unit: "tCO2e",

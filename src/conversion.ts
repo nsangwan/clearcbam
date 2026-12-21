@@ -114,18 +114,16 @@ async function checkRateLimit(
   return stub.rateLimit(bucketName, maxRequests, windowMs);
 }
 
-export function handleConfigRequest(
-  request: Request,
-  env: Env,
-  workspace?: string,
-): Response {
+export function handleConfigRequest(request: Request, env: Env): Response {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return conversionJson(
       { ok: false, error: "Use GET for /api/v1/config." },
       405,
     );
   }
-  const checkoutUrl = buildWorkspaceCheckoutUrl(env, workspace);
+  const checkoutUrl = validatePolarCheckoutUrl(env.POLAR_CHECKOUT_URL)
+    ? new URL("/checkout/pro", request.url).href
+    : null;
   return conversionJson(
     {
       ok: true,

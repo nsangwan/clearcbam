@@ -31,6 +31,11 @@ if (!$("#mill")) {
       '[data-upgrade-cta], [data-ops-upgrade], .upgrade, a[href*="buy.polar.sh"], a[href*="/pricing"]',
     );
     if (!cta) return;
+    // The redirect records checkout intent even when the browser unloads.
+    if (cta.pathname === "/checkout/pro") {
+      if (isInternalSession()) cta.search = "?internal=1";
+      return;
+    }
     if (cta.tagName === "SUMMARY" && cta.parentElement?.open) return;
     const panel = cta.closest?.("#pro, #batchPro, section");
     const currency = panel?.querySelector?.("[data-wise-currency]")?.value;
@@ -58,12 +63,6 @@ function hydrateConversionConfig() {
     .then((r) => (r && r.ok ? r.json() : null))
     .then((cfg) => {
       if (!cfg) return;
-      const checkoutUrl = cfg.checkoutUrl || cfg.checkout?.pro;
-      if (checkoutUrl && typeof checkoutUrl === "string") {
-        document
-          .querySelectorAll?.('a[data-checkout-link="pro"]')
-          .forEach((a) => (a.href = checkoutUrl));
-      }
       if (Array.isArray(cfg.currencies) && cfg.currencies.length > 0) {
         document.querySelectorAll?.("[data-wise-currency]").forEach((sel) => {
           const current = sel.value;
@@ -157,6 +156,7 @@ async function api(path, data, source) {
       ? {
           method: "POST",
           headers: {
+            ...(isInternalSession() && { "X-PiStack-Internal": "1" }),
             "content-type": csv ? "text/csv" : "application/json",
             ...(source && {
               "x-cbam-source": source,
@@ -357,6 +357,7 @@ function editor() {
     clearTimeout(timer);
     download.disabled = true;
     $("#pro").hidden = true;
+    $("#ownData").hidden = true;
     status.textContent = "Checking…";
     status.className = "";
     $("#files").replaceChildren();
@@ -369,6 +370,9 @@ function editor() {
         if (id !== revision) return;
         result.replaceChildren();
         $("#pro").hidden = pro;
+        const demo = source === "auto" || source === "preset";
+        $("#ownData").hidden = !demo;
+        $("#proContext").textContent = "Get unlimited XML exports or request a Wise B2B invoice below.";
         const errors = data.results.flatMap((r, i) =>
           r.errors.map(
             (e) =>
@@ -384,7 +388,7 @@ function editor() {
           errors.forEach((e) => (make("div", e, result).className = "error"));
           return;
         }
-        status.textContent = "✓ 22 / 22 passed";
+        status.textContent = (demo ? "Sample · " : "") + "✓ 22 / 22 passed";
         const r = data.results[index],
           row = rows[index];
         make(
@@ -452,9 +456,6 @@ function editor() {
     });
     refresh();
   };
-  const proCheckoutLink = $("#pro a[data-upgrade-cta='post_run_pro']");
-  if (proCheckoutLink && document.body.dataset.checkout)
-    proCheckoutLink.href = document.body.dataset.checkout;
   document.querySelectorAll("[data-i]").forEach((btn) => {
     const i = Number(btn.dataset.i);
     btn.onclick = () => {
@@ -466,6 +467,11 @@ function editor() {
   const start = Number($(".samples").dataset.start);
   load([record[start]], 0, start, "auto");
   const panel = $("#import");
+  $("#ownData").onclick = () => {
+    panel.hidden = false;
+    $("#raw").focus();
+    panel.scrollIntoView({ block: "center" });
+  };
   $("#upload").onclick = () => {
     panel.hidden = !panel.hidden;
   };

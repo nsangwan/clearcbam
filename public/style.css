@@ -312,6 +312,10 @@ small,
   color: var(--gray);
   font-size: 13px;
 }
+#ownData {
+  width: 100%;
+  margin-bottom: 9px;
+}
 .actions {
   border-top: 1px solid var(--line);
   padding-top: 19px;

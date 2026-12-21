@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { env, exports } from "cloudflare:workers";
+import { exports } from "cloudflare:workers";
 import registry from "../server.json";
 import { sample } from "../src/verifier";
 
@@ -51,7 +51,7 @@ describe("MCP discovery and conversion surfaces", () => {
     expect(card.pricing).toMatchObject({
       proPlan: "ClearCBAM Pro ($149/mo)",
       pricingUrl: primary + "/pricing",
-      checkoutUrl: env.POLAR_CHECKOUT_URL,
+      checkoutUrl: "https://clearcbam.pistacks.com/checkout/pro",
       wiseInvoiceUrl: primary + "/pricing",
       wiseInvoiceApi: primary + "/api/v1/lead",
       currencies: ["EUR", "GBP", "USD", "CAD"],
@@ -93,7 +93,7 @@ describe("MCP discovery and conversion surfaces", () => {
     expect(text).toContain(primary + "/mcp");
     expect(text).toContain(primary + "/.well-known/mcp/server-card.json");
     expect(text).toContain(primary + "/.well-known/mcp.json");
-    expect(text).toContain(env.POLAR_CHECKOUT_URL);
+    expect(text).toContain("https://clearcbam.pistacks.com/checkout/pro");
     expect(text).toContain(primary + "/api/v1/lead");
     expect(text).toContain("Wise B2B Invoice");
     expect(text).toContain("verify_and_compile_cbam_declaration");
@@ -128,7 +128,7 @@ describe("MCP discovery and conversion surfaces", () => {
       "Never substitute zero",
     ])
       expect(body.repairHint).toContain(field);
-    expect(body.proUpgrade.checkoutUrl).toContain(env.POLAR_CHECKOUT_URL);
+    expect(body.proUpgrade.checkoutUrl).toContain("https://clearcbam.pistacks.com/checkout/pro");
     expect(body.proUpgrade.wiseInvoice).toMatchObject({
       url: primary + "/pricing",
       api: primary + "/api/v1/lead",

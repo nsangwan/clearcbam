@@ -30,9 +30,7 @@ describe("GET /api/v1/config", () => {
     expect(res.headers.get("cache-control")).toContain("no-store");
     const body = await res.json<any>();
     expect(body.ok).toBe(true);
-    expect(body.checkoutUrl).toMatch(
-      /^https:\/\/buy\.polar\.sh\/polar_cl_[^?]+\?reference_id=[a-f0-9]{64}$/,
-    );
+    expect(body.checkoutUrl).toBe(LIVE_ORIGIN + "/checkout/pro");
     expect(body.checkout.pro).toBe(body.checkoutUrl);
     expect(body.currencies).toEqual(["EUR", "GBP", "USD", "CAD"]);
     expect(body.billing).toEqual({
@@ -483,4 +481,53 @@ describe("Frontend conversion markers", () => {
     expect(html).not.toContain('id="checkout-success-banner"');
     expect(html).not.toContain('class="wise-invoice-form"');
   });
+});
+
+it("tracks checkout once and offers Wise if the destination is unavailable", async () => {
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
+  try {
+    const path = "/checkout/pro";
+    expect((await runWorker(path, { method: "HEAD" })).status).toBe(307);
+    expect((await runWorker(path + "?internal=1")).status).toBe(307);
+    expect(spy).not.toHaveBeenCalled();
+    expect((await runWorker(path)).status).toBe(307);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(JSON.parse(String(spy.mock.calls[0][1]?.body))).toMatchObject({
+      stage: "upgrade_click", route: path,
+    });
+    const fallback = await runWorker(path, {}, { POLAR_CHECKOUT_URL: "" });
+    expect(fallback.status).toBe(200);
+    const html = await fallback.text();
+    expect(html).toContain("Polar checkout is unavailable");
+    expect(html).toContain("wise-invoice-form");
+    expect(html).not.toContain("Subscribe with Polar");
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("excludes automatic fixtures, preserves demo quota and counts custom and batch submissions", async () => {
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
+  try {
+    const cookie = "cbam=" + "b".repeat(64);
+    const submit = (path: string, data: unknown, source: string) =>
+      runWorker(path, {
+        method: "POST",
+        headers: { cookie, "x-cbam-source": source },
+        body: JSON.stringify(data),
+      });
+    await submit("/api/verify", sample, "auto");
+    expect(spy).not.toHaveBeenCalled();
+    await submit("/api/export", sample, "preset");
+    const workspace = await runWorker("/api/workspace", { headers: { cookie } });
+    expect(await workspace.json()).toMatchObject({ used: 0 });
+    const edited = { ...sample, operator: "Custom mill" };
+    await submit("/api/verify", edited, "auto");
+    await submit("/api/v1/batch-verify", [sample], "import");
+    await submit("/api/v1/batch-verify", [edited], "import");
+    expect(spy.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).stage))
+      .toEqual(["sample_run", "real_run", "sample_run", "real_run"]);
+  } finally {
+    spy.mockRestore();
+  }
 });

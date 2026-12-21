@@ -426,9 +426,7 @@ it.each([
 it("offers the same Pro deliverables in the report and failed MCP result", async () => {
   const html = await (await get("/")).text();
   const checkout = html.match(/data-checkout="([^"]+)"/)?.[1];
-  expect(checkout).toMatch(
-    /^https:\/\/buy\.polar\.sh\/[^?]+\?reference_id=[a-f0-9]{64}$/,
-  );
+  expect(checkout).toBe("/checkout/pro");
   for (const id of ["pro", "batchPro"]) {
     const offer = html.split(`id="${id}"`)[1].split("</section>")[0];
     expect(offer).toContain(
@@ -453,7 +451,7 @@ it("offers the same Pro deliverables in the report and failed MCP result", async
   expect(result.isError).toBe(true);
   const { proUpgrade } = JSON.parse(result.content[0].text);
   expect(proUpgrade).toMatchObject({ plan: "ClearCBAM Pro", price: "$149/mo" });
-  expect(proUpgrade.checkoutUrl).toMatch(/\?reference_id=[a-f0-9]{64}$/);
+  expect(proUpgrade.checkoutUrl).toBe(primary + "/checkout/pro");
   expect(proUpgrade.deliverables).toEqual([
     expect.stringContaining("2/month"),
     expect.stringContaining("100 AI"),
@@ -517,9 +515,9 @@ it("sends live-only ops events without declaration fields or duplicate rule fail
         ingest,
         {
           ...funnel,
-          stage: "real_run",
+          stage: "sample_run",
           route: "/api/export",
-          context: "api direct custom fail",
+          context: "api direct samples fail",
         },
       ],
       [
@@ -531,7 +529,7 @@ it("sends live-only ops events without declaration fields or duplicate rule fail
           rule: "CBAM-18",
           message: check(samples[2]).errors[0].message,
           route: "/api/export",
-          context: "api direct custom fail",
+          context: "api direct samples fail",
         },
       ],
       [
@@ -593,7 +591,7 @@ it("checks independent shipments and totals all rows including flagged rows", as
     total: "360",
     unit: "tCO2e",
     proUpgrade: {
-      checkoutUrl: expect.stringContaining(env.POLAR_CHECKOUT_URL),
+      checkoutUrl: primary + "/checkout/pro",
       price: "$149/mo",
       deliverables: expect.arrayContaining([expect.stringContaining("XML")]),
     },
@@ -634,7 +632,7 @@ it("serves the broker license via GET and HEAD and lists it for discovery", asyn
     'href="https://pistacks.com"',
     "mailto:hello@pistacks.com",
     "Free 50-declaration pilot",
-    env.POLAR_CHECKOUT_URL,
+    "/checkout/pro",
     batchPath,
     "https://clearcbam.pistacks.com/mcp",
     "/supplier/:token",
@@ -862,7 +860,7 @@ it("keeps discovery, malformed input and synthetic calls out of live telemetry",
     const upgrade = {
       price: "$149/mo",
       freeTier: { exportsPerMonth: 2 },
-      checkoutUrl: expect.stringContaining(env.POLAR_CHECKOUT_URL),
+      checkoutUrl: primary + "/checkout/pro",
       wiseInvoice: { api: primary + "/api/v1/lead" },
     };
     for (const method of ["initialize", "tools/list"])
@@ -881,7 +879,11 @@ it("keeps discovery, malformed input and synthetic calls out of live telemetry",
     ]) {
       expect((await send("tools/call", args)).error).toMatchObject({
         code: -32602,
-        data: { repairHint: expect.any(String), upgrade },
+        data: {
+          repairHint: expect.any(String),
+          upgrade,
+          _meta: { upgrade, repairHint: expect.any(String) },
+        },
       });
     }
     for (const name of ["unknown", "verify_and_compile_cbam_declaration"])
@@ -899,13 +901,13 @@ it("keeps discovery, malformed input and synthetic calls out of live telemetry",
         "verify_and_compile_cbam_declaration",
       );
       expect(bad.error.code).toBe(-32602);
-      expect(bad.error.data.repairHint).toContain(env.POLAR_CHECKOUT_URL);
+      expect(bad.error.data.repairHint).toContain(primary + "/checkout/pro");
     }
     await send("tools/call", sample, "verify_and_compile_cbam_declaration");
     expect(mock).not.toHaveBeenCalled();
     expect(
-      (await send("tools/call", { cn: "76042100" })).result._meta.upgrade,
-    ).toMatchObject(upgrade);
+      (await send("tools/call", { cn: "76042100" })).result._meta,
+    ).toMatchObject({ upgrade, repairHint: expect.any(String) });
     expect(mock).toHaveBeenCalledTimes(1);
   } finally {
     mock.mockRestore();
@@ -1008,15 +1010,16 @@ it.each([
           })
         ).json<any>();
       expect((await status()).pro).toBe(true);
+      const custom = { ...sample, operator: "Independent mill" };
       for (let i = 0; i < 3; i++)
-        expect((await request("/api/export", sample)).status).toBe(200);
+        expect((await request("/api/export", custom)).status).toBe(200);
       const call = {
         jsonrpc: "2.0",
         id: 1,
         method: "tools/call",
         params: {
           name: "verify_and_compile_cbam_declaration",
-          arguments: sample,
+          arguments: custom,
         },
       };
       expect(
