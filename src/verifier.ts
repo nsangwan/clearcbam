@@ -284,3 +284,48 @@ export function verifyBatch(raw: string, jsonBody: boolean) {
     flagged: results.filter((r) => r.errors.length).length,
   };
 }
+
+// EN 10204 certificates with a separate lot-indexed net weight table.
+// A plant name is not an installation ID or proof of customs origin.
+export function millCertificate(text: string) {
+  if (!text.startsWith("Inspection Certificate")) return;
+  const lines = text.split(/\r?\n/).map((line) => line.trim());
+  if (
+    lines[0] !== "Inspection Certificate" ||
+    !/^.{1,120} Plant$/.test(lines[1]) ||
+    !/^According to EN 10204, *type 3\.1$/i.test(lines[2]) ||
+    !/^.{1,180}$/.test(lines[3]) ||
+    lines[4] !== "Certified Material Test Report" ||
+    lines.filter((line) => line.endsWith("Net Weight")).length !== 1 ||
+    text.includes("\f")
+  )
+    return;
+
+  const start = lines.findIndex((line) => line.endsWith("Net Weight")) + 1;
+  const end = lines.findIndex((line) => /^Certified by\s/.test(line));
+  if (end <= start) return;
+  const lots = new Set<string>();
+  const rows: Row[] = [];
+  for (const line of lines.slice(start, end)) {
+    if (!line) continue;
+    const match =
+      /^([A-Z0-9-]{3,32})[:：]\s*(\d{1,3}(?:,\d{3}){1,4}|\d{1,13})(?:\.(\d{1,6}))?\s*kg$/i.exec(
+        line,
+      );
+    if (!match || lots.has(match[1]) || lots.size >= 100) return;
+    const [, lot, kg, fraction = "0"] = match;
+    const tonnes = new D(kg.replaceAll(",", "") + "." + fraction).div(1000);
+    if (!tonnes.gt(0) || !numeric(tonnes.toFixed())) return;
+    lots.add(lot);
+    // normalize() defaults some absent numeric keys to zero. Here they are unknown.
+    const row = Object.fromEntries(fields.map((key) => [key, ""])) as Row;
+    rows.push({ ...row, operator: lines[3], mass: tonnes.toFixed() });
+  }
+  if (!rows.length) return;
+  return {
+    rows,
+    lots: [...lots],
+    plant: lines[1],
+    source: "Mill certificate · check lot weights and complete missing fields",
+  };
+}

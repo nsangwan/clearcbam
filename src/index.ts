@@ -11,6 +11,7 @@ import {
   isSampleRow,
   check,
   extract,
+  millCertificate,
   fields,
   normalize,
   sample,
@@ -741,6 +742,8 @@ async function route(
   }
   if (post && p === "/api/extract") {
     const s = String(data.text || "").trim();
+    const certificate = millCertificate(s);
+    if (certificate) return json(certificate);
     try {
       const rows = s.startsWith("<") ? validateXML(s) : extract(s);
       if (rows.some((r) => r.cn || r.eori))

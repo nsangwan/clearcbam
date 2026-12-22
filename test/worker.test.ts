@@ -1122,3 +1122,55 @@ it("does not share a projected subscription with anonymous MCP clients", async (
   expect(await db.reserve(false, true)).toBe(false);
   expect(await db.reserve()).toBe(true);
 });
+
+// Verbatim lines (outer spacing removed) from the EN 10204 reports at
+// https://nst.no/dokumenter/sertifikater/{manufacturing-number}.pdf
+const certificateHeader = `Inspection Certificate
+Hikari Plant
+According to EN 10204,type 3.1
+Nippon Steel & Sumikin Welding Co.,Ltd.
+Certified Material Test Report`;
+const signature = "Certified by        TADAMI ASHIDATE";
+it.each([
+  ["1Z732DP960：       19,312.5 kg", ["1Z732DP960"], ["19.3125"]],
+  [
+    "1U252EP960： 16,287.5 kg\n1U482EP960： 2,287.5 kg",
+    ["1U252EP960", "1U482EP960"],
+    ["16.2875", "2.2875"],
+  ],
+  [
+    "1V282EP960：          1,687.5 kg\n1V482EP960：            737.5 kg",
+    ["1V282EP960", "1V482EP960"],
+    ["1.6875", "0.7375"],
+  ],
+] as const)(
+  "extracts all mill lots without assuming emissions for %s",
+  async (table, lots, masses) => {
+    const response = await post("/api/extract", {
+      text: [certificateHeader, "Net Weight", table, signature].join("\n"),
+    });
+    expect(response.status).toBe(200);
+    const result = await response.json<{
+      rows: Row[];
+      lots: string[];
+      plant: string;
+    }>();
+    expect(result.lots).toEqual(lots);
+    expect(result.plant).toBe("Hikari Plant");
+    expect(result.rows.map((r) => r.mass)).toEqual(masses);
+    for (const row of result.rows) {
+      expect(row.operator).toBe("Nippon Steel & Sumikin Welding Co.,Ltd.");
+      for (const field of fields)
+        if (field !== "operator" && field !== "mass")
+          expect(row[field]).toBe("");
+    }
+    expect(compile(result.rows).xml).toBeUndefined();
+  },
+);
+it("does not partially import a duplicate lot or truncated weight table", async () => {
+  const lot = "1Z732DP960：       19,312.5 kg";
+  for (const tail of [[lot, signature], []]) {
+    const text = [certificateHeader, "Net Weight", lot, ...tail].join("\n");
+    expect((await post("/api/extract", { text })).status).toBe(400);
+  }
+});
