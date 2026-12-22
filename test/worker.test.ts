@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { expect, it, vi } from "vitest";
 import { env, exports } from "cloudflare:workers";
 import {
@@ -832,6 +833,16 @@ it("deduplicates concurrent paid orders and retries independently of workspace a
       ),
     ).toBe(true);
     expect(mock).toHaveBeenCalledTimes(5);
+    for (const [index, [, init]] of mock.mock.calls.entries()) {
+      const id = index < 4 ? order : renewal;
+      expect(new Headers(init?.headers).get("Idempotency-Key")).toBe(
+        createHash("sha256").update(id).digest("hex"),
+      );
+      expect(JSON.parse(String(init?.body))).toMatchObject({
+        stage: "checkout_paid",
+        isBot: false,
+      });
+    }
   } finally {
     mock.mockRestore();
   }
@@ -960,6 +971,14 @@ it("keeps discovery, malformed input and synthetic calls out of live telemetry",
       (await send("tools/call", { cn: "76042100" })).result._meta,
     ).toMatchObject({ upgrade, repairHint: expect.any(String) });
     expect(mock).toHaveBeenCalledTimes(1);
+    const custom = await send(
+      "tools/call",
+      { ...sample, operator: "Custom mill" },
+      "verify_and_compile_cbam_declaration",
+    );
+    expect(custom.result.isError).toBe(false);
+    expect(mock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).stage))
+      .toEqual(["mcp_call", "mcp_call", "own_data_success"]);
   } finally {
     mock.mockRestore();
   }

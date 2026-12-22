@@ -10,43 +10,11 @@ function isInternalSession() {
     return false;
   }
 }
-function trackUpgradeIntent(source, tier, currency) {
-  const payload = {
-    action: "upgrade_click",
-    route: location.pathname,
-  };
-  if (source) payload.source = source;
-  if (tier) payload.tier = tier;
-  if (currency && ["EUR", "GBP", "USD", "CAD"].includes(currency))
-    payload.currency = currency;
-  const headers = { "Content-Type": "application/json" };
-  if (isInternalSession()) headers["X-PiStack-Internal"] = "1";
-  fetch("/api/v1/intent", {
-    method: "POST",
-    headers,
-    body: JSON.stringify(payload),
-    keepalive: true,
-  }).catch(() => console.warn("Upgrade tracking failed"));
-}
 if (!$("#mill")) {
   document.addEventListener("click", (event) => {
-    const cta = event.target.closest(
-      '[data-upgrade-cta], [data-ops-upgrade], .upgrade, a[href*="buy.polar.sh"], a[href*="/pricing"]',
-    );
-    if (!cta) return;
-    // The redirect records checkout intent even when the browser unloads.
-    if (cta.pathname === "/checkout/pro") {
-      if (isInternalSession()) cta.search = "?internal=1";
-      return;
-    }
-    if (cta.tagName === "SUMMARY" && cta.parentElement?.open) return;
-    const panel = cta.closest?.("#pro, #batchPro, section");
-    const currency = panel?.querySelector?.("[data-wise-currency]")?.value;
-    trackUpgradeIntent(
-      cta.dataset.upgradeCta || cta.dataset.opsUpgrade || "navigation",
-      cta.dataset.upgradeTier || undefined,
-      currency,
-    );
+    const link = event.target.closest("a[href]");
+    if (link && /^\/(?:api\/)?checkout(?:\/|$)/.test(link.pathname) && isInternalSession())
+      link.search = "?internal=1";
   });
 }
 const checkoutBanner = $("#checkout-success-banner");

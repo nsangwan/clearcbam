@@ -56,21 +56,24 @@ type Change = {
 export class PolarLedger extends DurableObject<Env> {
   // Dedicated paid:<order> objects share the binding, never the subscription
   // alarm. Persist the first wakeup and dedup marker in one transaction.
-  async queuePaid() {
+  async queuePaid(order: string) {
     await this.ctx.storage.transaction(async (tx) => {
       if (await tx.get("delivery")) return;
-      await tx.put("delivery", { attempts: 0 });
+      await tx.put("delivery", {
+        attempts: 0,
+        key: createHash("sha256").update(order).digest("hex"),
+      });
       await tx.setAlarm(Date.now() + 1000);
     });
   }
 
   async alarm() {
     const storage = this.ctx.storage;
-    const delivery = storage.kv.get<{ attempts: number } | "sent">("delivery");
+    const delivery = storage.kv.get<{ attempts: number; key?: string } | "sent">("delivery");
     if (!delivery || delivery === "sent") return;
     // Arm before network I/O so even an interrupted attempt has a retry.
     const delay = Math.min(3600, 30 * 2 ** delivery.attempts);
-    storage.kv.put("delivery", { attempts: delivery.attempts + 1 });
+    storage.kv.put("delivery", { ...delivery, attempts: delivery.attempts + 1 });
     await storage.setAlarm(Date.now() + delay * 1000);
     try {
       const response = await fetch("https://ops.pistacks.com/v1/event", {
@@ -80,7 +83,8 @@ export class PolarLedger extends DurableObject<Env> {
         headers: {
           "content-type": "application/json",
           "user-agent": "ClearCBAM/1.0",
-          "idempotency-key": this.ctx.id.toString(),
+          // Preserve the original key for retries queued before this release.
+          "idempotency-key": delivery.key ?? this.ctx.id.toString(),
         },
         body: JSON.stringify({
           app: "clearcbam",
@@ -393,7 +397,7 @@ export async function polarWebhook(
     }
     // Replays also enqueue to heal an interrupted handoff after fulfillment.
     if (trackPaid && type === "order.paid")
-      await env.POLAR_LEDGER.getByName("paid:" + data.id).queuePaid();
+      await env.POLAR_LEDGER.getByName("paid:" + data.id).queuePaid(data.id);
     // Receipts are diagnostic only. A KV write throttle must not fail fulfillment.
     await env.POLAR_EVENTS.put(receipt, JSON.stringify({ type, time, state }), {
       expirationTtl: 30 * 86400,

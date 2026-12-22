@@ -7,17 +7,26 @@
       return send?.(url, body) ?? false;
 
     async function post() {
-      // beacon.js sends JSON Blobs with raw checkout URLs. app.js supplies
-      // the corresponding upgrade event as a string with a safe CTA name.
-      if (body instanceof Blob && body.type === "application/json") {
-        body = await body.text();
-        if (JSON.parse(body).stage === "upgrade_click") return;
+      const event = JSON.parse(body instanceof Blob ? await body.text() : body);
+      if (event.stage === "upgrade_click") return;
+      if (event.referrer) {
+        try {
+          const ref = new URL(event.referrer);
+          event.referrer = /^https?:$/.test(ref.protocol) &&
+            !/^\/(?:api\/)?checkout(?:\/|$)/i.test(ref.pathname) &&
+            !/(^|\.)polar\.sh$/i.test(ref.hostname)
+            ? ref.origin + ref.pathname
+            : "";
+        } catch {
+          event.referrer = "";
+        }
       }
       const response = await fetch(url, {
         method: "POST",
         mode: "cors",
         headers: { "Content-Type": "text/plain" },
-        body,
+        body: JSON.stringify(event),
+        referrerPolicy: "no-referrer",
         credentials: "omit",
         keepalive: true,
       });

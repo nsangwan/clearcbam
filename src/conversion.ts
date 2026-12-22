@@ -114,7 +114,7 @@ async function checkRateLimit(
   return stub.rateLimit(bucketName, maxRequests, windowMs);
 }
 
-export function handleConfigRequest(request: Request, env: Env): Response {
+export function handleConfigRequest(request: Request, env: Env, checkout: string): Response {
   if (request.method !== "GET" && request.method !== "HEAD") {
     return conversionJson(
       { ok: false, error: "Use GET for /api/v1/config." },
@@ -122,7 +122,7 @@ export function handleConfigRequest(request: Request, env: Env): Response {
     );
   }
   const checkoutUrl = validatePolarCheckoutUrl(env.POLAR_CHECKOUT_URL)
-    ? new URL("/checkout/pro", request.url).href
+    ? checkout
     : null;
   return conversionJson(
     {
@@ -146,8 +146,6 @@ export async function handleIntentRequest(
   request: Request,
   env: Env,
   raw: string,
-  ctx: OpsContext,
-  emit: (ctx: OpsContext, payload: OpsPayload) => void,
 ): Promise<Response> {
   if (request.method !== "POST") {
     return conversionJson(
@@ -208,7 +206,6 @@ export async function handleIntentRequest(
     );
   }
 
-  let tier: string | undefined;
   if (parsed.tier !== undefined) {
     if (typeof parsed.tier !== "string") {
       return conversionJson({ ok: false, error: "Invalid tier." }, 422);
@@ -217,10 +214,8 @@ export async function handleIntentRequest(
     if (!trimmed || trimmed.length > 40 || !SLUG_RE.test(trimmed)) {
       return conversionJson({ ok: false, error: "Invalid tier." }, 422);
     }
-    tier = trimmed;
   }
 
-  let source: string | undefined;
   if (parsed.source !== undefined) {
     if (typeof parsed.source !== "string") {
       return conversionJson({ ok: false, error: "Invalid source." }, 422);
@@ -229,10 +224,8 @@ export async function handleIntentRequest(
     if (!trimmed || trimmed.length > 80 || !SINGLE_LINE_RE.test(trimmed)) {
       return conversionJson({ ok: false, error: "Invalid source." }, 422);
     }
-    source = trimmed;
   }
 
-  let currency: BillingCurrency | undefined;
   if (parsed.currency !== undefined) {
     const parsedCurrency = parseCurrency(parsed.currency);
     if (!parsedCurrency) {
@@ -244,10 +237,8 @@ export async function handleIntentRequest(
         422,
       );
     }
-    currency = parsedCurrency;
   }
 
-  let route = "/api/v1/intent";
   if (parsed.route !== undefined) {
     if (typeof parsed.route !== "string") {
       return conversionJson({ ok: false, error: "Invalid route." }, 422);
@@ -260,25 +251,15 @@ export async function handleIntentRequest(
     ) {
       return conversionJson({ ok: false, error: "Invalid route." }, 422);
     }
-    route = trimmed;
   }
 
-  if (ctx) {
-    const context =
-      [tier, source, currency].filter(Boolean).join(":") || "upgrade_click";
-    emit(ctx, {
-      kind: "funnel",
-      stage: "upgrade_click",
-      route,
-      context,
-    });
-  }
-
+  // Cached clients still submit pricing interactions. Only a checkout
+  // navigation can establish user activation and count as an upgrade.
   return conversionJson(
     {
       ok: true,
       action: "upgrade_click",
-      recorded: !!ctx,
+      recorded: false,
     },
     200,
   );

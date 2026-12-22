@@ -70,7 +70,7 @@ describe("GET /api/v1/config", () => {
 });
 
 describe("POST /api/v1/intent", () => {
-  it("records upgrade_click telemetry once to pistack-ops", async () => {
+  it("accepts legacy intent without bypassing checkout activation", async () => {
     const events: unknown[] = [];
     const fetchMock = vi
       .spyOn(globalThis, "fetch")
@@ -97,20 +97,9 @@ describe("POST /api/v1/intent", () => {
       expect(await res.json()).toEqual({
         ok: true,
         action: "upgrade_click",
-        recorded: true,
+        recorded: false,
       });
-      expect(events).toEqual([
-        [
-          "https://ops.pistacks.com/v1/ingest",
-          {
-            app: "clearcbam",
-            kind: "funnel",
-            stage: "upgrade_click",
-            route: "/",
-            context: "pro:post_run_pro:EUR",
-          },
-        ],
-      ]);
+      expect(events).toEqual([]);
     } finally {
       fetchMock.mockRestore();
     }
@@ -487,22 +476,44 @@ it("tracks checkout once and offers Wise if the destination is unavailable", asy
   const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
   try {
     const path = "/checkout/pro";
-    expect((await runWorker(path, { method: "HEAD" })).status).toBe(307);
-    expect((await runWorker(path + "?internal=1")).status).toBe(307);
+    const headers = {
+      "user-agent": "Mozilla/5.0 Chrome/159.0",
+      "sec-fetch-mode": "navigate",
+      "sec-fetch-dest": "document",
+      "sec-fetch-user": "?1",
+    };
+    const skipped = async (url: string, init: RequestInit) => {
+      const response = await runWorker(url, init);
+      expect(response.status).toBe(307);
+      expect(response.headers.get("set-cookie")).not.toContain("__Host-clearcbam_checkout");
+    };
+    await skipped(path, { method: "HEAD", headers });
+    await skipped(path + "?internal=1", { headers });
+    await skipped(path, {});
+    for (const override of [
+      { "sec-purpose": "prefetch;prerender" },
+      { purpose: "preview" },
+      { "x-moz": "prefetch" },
+      { "x-pistack-internal": "true" },
+      { "sec-fetch-mode": "cors" },
+      { "sec-fetch-dest": "iframe" },
+      { "sec-fetch-user": "?0" },
+      { "user-agent": "Googlebot" },
+      { "user-agent": "HeadlessChrome" },
+    ] as Record<string, string>[]) await skipped(path, { headers: { ...headers, ...override } });
     expect(spy).not.toHaveBeenCalled();
-    for (const headers of [
-      { "Sec-Purpose": "prefetch;prerender" },
-      { Purpose: "prefetch" },
-      { "X-Moz": "prefetch" },
-      { "X-PiStack-Internal": "true" },
-    ] as HeadersInit[]) {
-      expect((await runWorker(path, { headers })).status).toBe(307);
-    }
-    expect(spy).not.toHaveBeenCalled();
-    // Ops classifies bots using the original user agent.
-    const headers = { "user-agent": "Googlebot/2.1" };
-    expect((await runWorker(path, { headers })).status).toBe(307);
-    expect(spy.mock.calls[0][1]?.headers).toMatchObject(headers);
+    const response = await runWorker(path + "?private=1", { headers });
+    expect(response.status).toBe(307);
+    expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+    expect(response.headers.get("set-cookie")).toContain(
+      "__Host-clearcbam_checkout=1; Max-Age=30; Path=/; HttpOnly; Secure; SameSite=Lax",
+    );
+    for (const prefix of ["/checkout", "/api/checkout"])
+      for (const suffix of ["", "/pro", "/monthly", "/pro-monthly/", "/polar"])
+        await skipped(prefix + suffix, {
+          headers: { ...headers, cookie: "other=1; __Host-clearcbam_checkout=1" },
+        });
+    expect(spy.mock.calls[0][1]?.headers).toMatchObject({ "user-agent": headers["user-agent"] });
     expect(spy).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(spy.mock.calls[0][1]?.body))).toMatchObject({
       stage: "upgrade_click", route: path,
@@ -550,6 +561,30 @@ it("excludes automatic fixtures, preserves demo quota and counts custom and batc
     const stages = spy.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).stage);
     expect(stages).toContain("real_run");
     expect(stages).not.toContain("own_data_success");
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("returns canonical checkout after two successful custom exports", async () => {
+  const origin = "https://cbam.pistacks.com";
+  const config = await runWorker("/api/v1/config", {}, {}, origin);
+  const checkoutUrl = LIVE_ORIGIN + "/checkout/pro";
+  expect(await config.json()).toMatchObject({ checkoutUrl, checkout: { pro: checkoutUrl } });
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
+  try {
+    const submit = () => runWorker("/api/export", {
+      method: "POST",
+      headers: { cookie: "cbam=" + "c".repeat(64), "x-cbam-source": "import" },
+      body: JSON.stringify({ ...sample, operator: "Custom mill" }),
+    }, {}, origin);
+    expect((await submit()).status).toBe(200);
+    expect((await submit()).status).toBe(200);
+    const blocked = await submit();
+    expect(blocked.status).toBe(402);
+    expect(await blocked.json()).toMatchObject({ checkoutUrl, proUpgrade: { checkoutUrl } });
+    expect(spy.mock.calls.filter(([, init]) =>
+      JSON.parse(String(init?.body)).stage === "own_data_success")).toHaveLength(2);
   } finally {
     spy.mockRestore();
   }

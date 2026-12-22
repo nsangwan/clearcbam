@@ -110,6 +110,32 @@ const serverCardCors = {
     "Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version",
 };
 const checkout = base + "/checkout/pro";
+const checkoutCookie = "__Host-clearcbam_checkout";
+
+function trackLive(req: Request, url: URL) {
+  return (
+    liveOrigins.has(url.origin) &&
+    !url.searchParams.has("internal", "1") &&
+    !/^(1|true)$/i.test(req.headers.get("x-pistack-internal") || "")
+  );
+}
+
+function activatedCheckout(req: Request) {
+  const h = req.headers;
+  const ua = h.get("user-agent");
+  return (
+    req.method === "GET" &&
+    h.get("sec-fetch-mode") === "navigate" &&
+    h.get("sec-fetch-dest") === "document" &&
+    h.get("sec-fetch-user") === "?1" &&
+    !!ua && ua.trim().length >= 8 &&
+    !/bot|crawl|spider|slurp|facebookexternalhit|pistackverifier|gtmetrix|headless|playwright|puppeteer|webdriver|selenium|lighthouse|curl|wget|httpclient|python|node-fetch|undici|postman|axios|automation|phantomjs|go-http|httpx|preview|monitor|scanner/i.test(ua) &&
+    !["sec-purpose", "purpose", "x-purpose", "x-moz"].some((name) =>
+      /prefetch|prerender|preview/i.test(h.get(name) || ""),
+    ) &&
+    !h.get("cookie")?.split(";").some((part) => part.trim() === checkoutCookie + "=1")
+  );
+}
 function buildServerCard() {
   return {
     serverInfo: {
@@ -427,8 +453,15 @@ async function mcp(body: string, db: Stub, ctx: OpsContext) {
   // An IP identifies a free quota bucket, never a paying principal.
   if (report.xml && !sampleOnly && !(await db.reserve(false, true)))
     return result({ error: "Monthly export limit reached" }, true);
-  if (report.xml) recordCall();
-  else reportFailures(ctx, "/mcp", context, report.results);
+  if (report.xml) {
+    recordCall();
+    emitOpsEvent(ctx, {
+      kind: "funnel",
+      stage: "own_data_success",
+      route: "/mcp",
+      context,
+    });
+  } else reportFailures(ctx, "/mcp", context, report.results);
   return result(
     report.xml
       ? report
@@ -514,32 +547,29 @@ async function route(
   ) {
     if (post) return fail("Use GET", 405);
     const destination = buildWorkspaceCheckoutUrl(env, workspace);
-    if (
-      destination &&
-      req.method === "GET" &&
-      !["sec-purpose", "purpose", "x-purpose", "x-moz"].some((name) =>
-        /prefetch|prerender|preview/i.test(req.headers.get(name) || ""),
-      )
-    )
+    if (!destination)
+      return plain(
+        page("/pricing", "", undefined, !!ctx),
+        "text/html",
+      );
+    const headers = new Headers({ location: destination });
+    if (ctx && activatedCheckout(req)) {
       emitOpsEvent(ctx, {
         kind: "funnel",
         stage: "upgrade_click",
         route: p,
         context: "pro",
       });
-    if (!destination)
-      return plain(
-        page("/pricing", "", undefined, !!ctx),
-        "text/html",
+      headers.append(
+        "set-cookie",
+        checkoutCookie + "=1; Max-Age=30; Path=/; HttpOnly; Secure; SameSite=Lax",
       );
-    return new Response(null, {
-      status: 307,
-      headers: { location: destination },
-    });
+    }
+    return new Response(null, { status: 307, headers });
   }
-  if (p === "/api/v1/config") return handleConfigRequest(req, env);
+  if (p === "/api/v1/config") return handleConfigRequest(req, env, checkout);
   if (p === "/api/v1/intent")
-    return handleIntentRequest(req, env, raw, ctx, emitOpsEvent);
+    return handleIntentRequest(req, env, raw);
   if (p === "/api/v1/lead")
     return handleLeadRequest(req, env, raw, ctx, emitOpsEvent);
   if (p === "/api/v1/batch-verify") {
@@ -797,9 +827,13 @@ async function route(
     reportFailures(ctx, p, context, report.results);
     if (!sampleOnly && report.xml) {
       if (p === "/api/export" && !(await db.reserve()))
-        return fail(
-          "Two free declarations exported this month. Upgrade to Pro for more.",
-          429,
+        return json(
+          {
+            error: "Two free declarations exported this month. Upgrade to Pro for more.",
+            proUpgrade: proUpgrade(checkout),
+            checkoutUrl: checkout,
+          },
+          402,
         );
       emitOpsEvent(ctx, {
         kind: "funnel",
@@ -839,9 +873,7 @@ const handler = {
       req,
       env,
       id,
-      liveOrigins.has(url.origin) &&
-        url.searchParams.get("internal") !== "1" &&
-        !/^(1|true)$/i.test(req.headers.get("x-pistack-internal") || "")
+      trackLive(req, url)
         ? {
             execution: ctx,
             userAgent: req.headers.get("user-agent") || "",
@@ -900,8 +932,7 @@ export default {
       return polarWebhook(
         req,
         env,
-        liveOrigins.has(url.origin) &&
-          req.headers.get("x-pistack-internal") !== "1",
+        trackLive(req, url),
       );
     if (
       url.pathname !== "/.well-known/mcp/server-card.json" &&
