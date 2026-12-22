@@ -103,7 +103,7 @@ export function proUpgrade(checkoutUrl: string) {
   };
 }
 const priceFeedback = `<details class="price-feedback">
-<summary>I'd pay less for this</summary>
+<summary>Need a lower price? Tell us what's fair.</summary>
 <form method="post" action="/api/price-feedback">
 <label>Email<input type="email" name="email" required maxlength="254" autocomplete="email"></label>
 <label>What would you pay / quick note?<input name="note" maxlength="500" placeholder="Optional"></label>

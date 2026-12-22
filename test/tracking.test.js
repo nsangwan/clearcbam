@@ -93,3 +93,32 @@ it("leaves checkout tracking to the redirect and propagates stored QA mode", asy
   expect(link.search).toBe("?internal=1");
   expect(fetch).not.toHaveBeenCalled();
 });
+
+it("expands and submits price feedback without upgrade_click", async () => {
+  const fetch = vi.fn().mockResolvedValue({ ok: true, json: async () => ({}) });
+  const feedback = { nextElementSibling: {}, querySelector: () => ({}), reset() {} };
+  const addEventListener = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  vi.stubGlobal("navigator", { webdriver: false, sendBeacon: vi.fn() });
+  vi.stubGlobal("location", { search: "" });
+  vi.stubGlobal("FormData", class {
+    constructor() { return [["email", "buyer@example.org"]]; }
+  });
+  vi.stubGlobal("document", {
+    body: { dataset: { record: "[]" } },
+    querySelector: () => null,
+    querySelectorAll: (selector) => selector === ".price-feedback form" ? [feedback] : [],
+    addEventListener,
+  });
+  await import("../public/app.js");
+  const click = addEventListener.mock.calls.find(([name]) => name === "click")[1];
+  click({ target: { tagName: "SUMMARY", closest: () => null } });
+  expect(fetch).not.toHaveBeenCalled();
+  await feedback.onsubmit({ preventDefault() {} });
+  expect(feedback.hidden).toBe(true);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  expect(fetch).toHaveBeenCalledWith("/api/price-feedback", expect.objectContaining({
+    method: "POST", body: JSON.stringify({ email: "buyer@example.org" }),
+  }));
+  expect(navigator.sendBeacon).not.toHaveBeenCalled();
+});

@@ -491,7 +491,7 @@ footer b {
   min-height: auto;
 }
 [data-upgrade-cta="post_run_pro"] {
-  margin-block: 12px;
+  margin-top: 12px;
 }
 #pro summary,
 #batchPro summary {
@@ -655,7 +655,7 @@ footer b {
 }
 
 .price-feedback {
-  margin: 8px 0 14px;
+  margin: 14px 0;
 }
 .price-feedback summary {
   cursor: pointer;

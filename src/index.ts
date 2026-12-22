@@ -31,7 +31,10 @@ import {
   handleLeadRequest,
   handlePriceFeedback,
 } from "./conversion";
-type Bindings = Env & { POLAR_WEBHOOK_SECRET?: string };
+type Bindings = Env & {
+  POLAR_WEBHOOK_SECRET?: string;
+  OPS_EVAL_INGEST_TOKEN?: string;
+};
 const base = "https://clearcbam.pistacks.com",
   key = "60d36106cfa14c2582b76bf2c9d2872f";
 const liveOrigins = new Set([base, "https://cbam.pistacks.com"]);
@@ -54,7 +57,7 @@ export type OpsPayload = { route: string; context: string } & (
     }
 );
 export type OpsContext =
-  { execution: ExecutionContext; userAgent: string } | undefined;
+  { execution: ExecutionContext; userAgent: string; evalToken?: string } | undefined;
 export function emitOpsEvent(ctx: OpsContext, payload: OpsPayload) {
   if (!ctx) return;
   ctx.execution.waitUntil(
@@ -885,6 +888,7 @@ const handler = {
       trackLive(req, url)
         ? {
             execution: ctx,
+            evalToken: env.OPS_EVAL_INGEST_TOKEN,
             userAgent: req.headers.get("user-agent") || "",
           }
         : undefined,

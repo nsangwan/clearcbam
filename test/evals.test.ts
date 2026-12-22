@@ -4,9 +4,11 @@ import {
   createExecutionContext,
   waitOnExecutionContext,
 } from "cloudflare:test";
+import { page } from "../src/pages";
 import worker from "../src/index";
 import { sample } from "../src/verifier";
 
+const testToken = crypto.randomUUID();
 const live = "https://clearcbam.pistacks.com";
 const runs = "https://ops.pistacks.com/v1/evals/real-runs";
 const feedback = "/api/price-feedback";
@@ -25,6 +27,7 @@ async function post(
   data: unknown,
   headers: Record<string, string> = {},
   origin = live,
+  token: string | null = testToken,
 ) {
   const ctx = createExecutionContext();
   const result = await worker.fetch(
@@ -33,7 +36,10 @@ async function post(
       headers,
       body: JSON.stringify(data),
     }),
-    Object.assign({}, env, { SENTRY_DSN: "" }),
+    Object.assign({}, env, {
+      SENTRY_DSN: "",
+      OPS_EVAL_INGEST_TOKEN: token ?? undefined,
+    }),
     ctx,
   );
   await waitOnExecutionContext(ctx);
@@ -66,6 +72,18 @@ it("validates feedback and forwards only the Pro feedback fields without an upgr
   spy.mockRejectedValue(new Error("offline"));
   expect((await post(feedback, { email })).status).toBe(502);
 });
+it("renders collapsed feedback outside the checkout link", () => {
+  expect(page("/pricing", "/checkout/pro")).toContain(
+    `</a><details class="price-feedback">
+<summary>Need a lower price? Tell us what's fair.</summary>
+<form method="post" action="/api/price-feedback">`,
+  );
+});
+it("skips eval delivery without a secret", async () => {
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  expect((await post("/api/verify", own, {}, live, null)).status).toBe(200);
+  expect(spy.mock.calls.some(([url]) => url === runs)).toBe(false);
+});
 it("skips presets, internal, local and QA verifications", async () => {
   const spy = vi
     .spyOn(globalThis, "fetch")
@@ -78,6 +96,10 @@ it("skips presets, internal, local and QA verifications", async () => {
   await post("/api/verify", own, {}, "http://localhost:5104");
   await post("/api/verify", own, { "user-agent": "PiStackVerifier/1.0" });
   await post("/api/verify?qa=1", own);
+  await post("/api/verify?sample_run=1", own);
+  await post("/api/verify?preview=1", own);
+  await post("/api/verify", own, { "x-cbam-source": "sample_run" });
+  await post("/api/verify", own, {}, "https://preview.clearcbam.workers.dev");
   expect(spy.mock.calls.filter(([url]) => url === runs)).toHaveLength(0);
 });
 it("captures normalized REST and MCP runs and scrubs inputs and generated files", async () => {
@@ -88,6 +110,7 @@ it("captures normalized REST and MCP runs and scrubs inputs and generated files"
     ...own,
     proof: "4111 1111 1111 1111",
     operator: "Bearer private-token",
+    installation: "buyer@example.org",
     apiKey: "never-send",
   };
   await post("/api/verify", row);
@@ -98,9 +121,13 @@ it("captures normalized REST and MCP runs and scrubs inputs and generated files"
   expect(calls).toHaveLength(4);
   expect(
     calls.map(([, init]) => {
-      expect(new Headers(init?.headers).get("X-PiStack-Internal")).toBe("1");
+      const headers = new Headers(init?.headers);
+      expect(headers.get("Authorization")).toBe(`Bearer ${testToken}`);
+      expect(headers.has("X-PiStack-Internal")).toBe(false);
       const body = String(init?.body);
-      expect(body).not.toMatch(/4111|private-token|never-send/);
+      expect(body).not.toMatch(
+        /4111|private-token|never-send|buyer@|NL123456789/,
+      );
       const event = JSON.parse(body);
       expect(event).toMatchObject({
         app: "clearcbam",
@@ -126,13 +153,13 @@ it("bounds multibyte payloads and tolerates collector failure", async () => {
     (
       await post(
         "/api/verify",
-        Array(100).fill({ ...own, operator: "界".repeat(300), mass: "" }),
+        Array(100).fill({ operator: "界".repeat(300), mass: "" }),
       )
     ).status,
   ).toBe(200);
-  const event = JSON.parse(
-    String(spy.mock.calls.find(([url]) => url === runs)?.[1]?.body),
-  );
+  const body = String(spy.mock.calls.find(([url]) => url === runs)?.[1]?.body);
+  expect(new TextEncoder().encode(body).length).toBeLessThan(65536);
+  const event = JSON.parse(body);
   expect(event.inputPayload.truncated).toBe(true);
   expect(event.errors.length).toBeGreaterThan(0);
   for (const part of [event.inputPayload, event.outputPayload])
