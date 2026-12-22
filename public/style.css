@@ -654,6 +654,9 @@ footer b {
   color: #992d1f;
 }
 
+.primary:has(+ .price-feedback) {
+  margin-bottom: 0;
+}
 .price-feedback {
   margin: 14px 0;
 }
