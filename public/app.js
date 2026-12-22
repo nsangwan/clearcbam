@@ -1,11 +1,14 @@
 const $ = (s) => document.querySelector(s),
-  form = $("#mill") ? $("form") : $("#singlePanel form"),
+  form = $("#mill") ? $("form") : $("#declarationForm") || $("#singlePanel form"),
   record = JSON.parse(decodeURIComponent(document.body.dataset.record));
 function isInternalSession() {
-  return (
-    navigator.webdriver === true ||
-    new URLSearchParams(location.search).get("internal") === "1"
-  );
+  if (navigator.webdriver || new URLSearchParams(location.search).get("internal") === "1")
+    return true;
+  try {
+    return localStorage.getItem("pistack_internal") === "1";
+  } catch {
+    return false;
+  }
 }
 function trackUpgradeIntent(source, tier, currency) {
   const payload = {
@@ -183,6 +186,10 @@ const make = (tag, text, parent) => {
   parent.append(el);
   return el;
 };
+function setMassLabel(text) {
+  const label = form.elements.mass?.labels?.[0]?.firstChild;
+  if (label?.nodeType === Node.TEXT_NODE) label.textContent = text;
+}
 if ($("#mill")) {
   $("#mill").textContent = [
     record.operator,
@@ -192,8 +199,7 @@ if ($("#mill")) {
     record.period,
   ].join(" · ");
   if (record.cn === "27160000")
-    form.elements.mass.parentElement.firstChild.textContent =
-      "Production (MWh)";
+    setMassLabel("Production (MWh)");
   form.onsubmit = async (e) => {
     e.preventDefault();
     try {
@@ -351,8 +357,7 @@ function editor() {
     Number(v).toLocaleString("en-GB", { maximumFractionDigits: 6 });
   function refresh() {
     rows[index] = values();
-    form.elements.mass.parentElement.firstChild.textContent =
-      rows[index].cn === "27160000" ? "Quantity (MWh)" : "Net mass (t)";
+    setMassLabel(rows[index].cn === "27160000" ? "Quantity (MWh)" : "Net mass (t)");
     const id = ++revision;
     clearTimeout(timer);
     download.disabled = true;

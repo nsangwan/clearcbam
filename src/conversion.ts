@@ -263,8 +263,7 @@ export async function handleIntentRequest(
     route = trimmed;
   }
 
-  const internal = request.headers.get("X-PiStack-Internal") === "1";
-  if (!internal) {
+  if (ctx) {
     const context =
       [tier, source, currency].filter(Boolean).join(":") || "upgrade_click";
     emit(ctx, {
@@ -279,7 +278,7 @@ export async function handleIntentRequest(
     {
       ok: true,
       action: "upgrade_click",
-      recorded: !internal,
+      recorded: !!ctx,
     },
     200,
   );

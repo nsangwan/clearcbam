@@ -98,3 +98,71 @@ it.each([
     });
   },
 );
+
+it.each([true, false])("initializes the declaration after a Wise form (mass present: %s)", async (present) => {
+  const label = { nodeType: 3, textContent: "Net mass (t)" };
+  const declaration = {
+    elements: present ? { mass: { labels: [{ firstChild: label }] } } : {},
+    querySelectorAll: () => [],
+  };
+  const invoice = { elements: {}, querySelectorAll: () => [] };
+  const nodes = {
+    form: invoice,
+    "#declarationForm": declaration,
+    "#mill": null,
+    ".samples": { dataset: { start: "0" } },
+    "#pages": { replaceChildren() {} },
+    "#files": { replaceChildren() {} },
+    "#link": { replaceChildren() {} },
+    "#status": {},
+  };
+  vi.stubGlobal("document", {
+    body: { dataset: { record: "[{}]" } },
+    querySelector: (selector) => selector in nodes ? nodes[selector] : {},
+    querySelectorAll: () => [],
+    addEventListener() {},
+  });
+  vi.stubGlobal("window", { addEventListener() {} });
+  vi.stubGlobal("location", { hash: "", pathname: "/" });
+  vi.stubGlobal("Node", { TEXT_NODE: 3 });
+  vi.stubGlobal("FormData", class {
+    constructor(form) {
+      expect(form).toBe(declaration);
+      return [["cn", "27160000"]];
+    }
+  });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue({
+    ok: true, json: async () => ({ certificates: [] }),
+  }));
+  vi.useFakeTimers();
+  try {
+    await import("../public/app.js");
+    expect(nodes["#status"].textContent).toBe("Checking…");
+    expect(label.textContent).toBe(present ? "Quantity (MWh)" : "Net mass (t)");
+    expect(declaration.oninput).toBeTypeOf("function");
+    expect(invoice.oninput).toBeUndefined();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("leaves checkout tracking to the redirect and propagates stored QA mode", async () => {
+  const fetch = vi.fn();
+  const addEventListener = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  vi.stubGlobal("navigator", { webdriver: false });
+  vi.stubGlobal("location", { search: "" });
+  vi.stubGlobal("localStorage", { getItem: (key) => key === "pistack_internal" ? "1" : null });
+  vi.stubGlobal("document", {
+    body: { dataset: { record: "[]" } },
+    querySelector: () => null,
+    querySelectorAll: () => [],
+    addEventListener,
+  });
+  await import("../public/app.js");
+  const click = addEventListener.mock.calls.find(([name]) => name === "click")[1];
+  const link = { pathname: "/checkout/pro", search: "" };
+  click({ target: { closest: () => link } });
+  expect(link.search).toBe("?internal=1");
+  expect(fetch).not.toHaveBeenCalled();
+});

@@ -490,13 +490,26 @@ it("tracks checkout once and offers Wise if the destination is unavailable", asy
     expect((await runWorker(path, { method: "HEAD" })).status).toBe(307);
     expect((await runWorker(path + "?internal=1")).status).toBe(307);
     expect(spy).not.toHaveBeenCalled();
-    expect((await runWorker(path)).status).toBe(307);
+    for (const headers of [
+      { "Sec-Purpose": "prefetch;prerender" },
+      { Purpose: "prefetch" },
+      { "X-Moz": "prefetch" },
+      { "X-PiStack-Internal": "true" },
+    ] as HeadersInit[]) {
+      expect((await runWorker(path, { headers })).status).toBe(307);
+    }
+    expect(spy).not.toHaveBeenCalled();
+    // Ops classifies bots using the original user agent.
+    const headers = { "user-agent": "Googlebot/2.1" };
+    expect((await runWorker(path, { headers })).status).toBe(307);
+    expect(spy.mock.calls[0][1]?.headers).toMatchObject(headers);
     expect(spy).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(spy.mock.calls[0][1]?.body))).toMatchObject({
       stage: "upgrade_click", route: path,
     });
     const fallback = await runWorker(path, {}, { POLAR_CHECKOUT_URL: "" });
     expect(fallback.status).toBe(200);
+    expect(spy).toHaveBeenCalledTimes(1);
     const html = await fallback.text();
     expect(html).toContain("Polar checkout is unavailable");
     expect(html).toContain("wise-invoice-form");
@@ -526,7 +539,17 @@ it("excludes automatic fixtures, preserves demo quota and counts custom and batc
     await submit("/api/v1/batch-verify", [sample], "import");
     await submit("/api/v1/batch-verify", [edited], "import");
     expect(spy.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).stage))
-      .toEqual(["sample_run", "real_run", "sample_run", "real_run"]);
+      .toEqual([
+        "sample_run", "real_run", "own_data_success",
+        "sample_run", "real_run", "own_data_success",
+      ]);
+    spy.mockClear();
+    await submit("/api/verify?internal=1", sample, "preset");
+    expect(spy).not.toHaveBeenCalled();
+    await submit("/api/verify", { ...edited, mass: "" }, "edit");
+    const stages = spy.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).stage);
+    expect(stages).toContain("real_run");
+    expect(stages).not.toContain("own_data_success");
   } finally {
     spy.mockRestore();
   }

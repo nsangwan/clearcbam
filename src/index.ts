@@ -39,6 +39,7 @@ export type OpsPayload = { route: string; context: string } & (
       stage:
         | "sample_run"
         | "real_run"
+        | "own_data_success"
         | "mcp_call"
         | "upgrade_click"
         | "lead_intent";
@@ -513,7 +514,13 @@ async function route(
   ) {
     if (post) return fail("Use GET", 405);
     const destination = buildWorkspaceCheckoutUrl(env, workspace);
-    if (req.method === "GET" && url.searchParams.get("internal") !== "1")
+    if (
+      destination &&
+      req.method === "GET" &&
+      !["sec-purpose", "purpose", "x-purpose", "x-moz"].some((name) =>
+        /prefetch|prerender|preview/i.test(req.headers.get(name) || ""),
+      )
+    )
       emitOpsEvent(ctx, {
         kind: "funnel",
         stage: "upgrade_click",
@@ -522,7 +529,7 @@ async function route(
       });
     if (!destination)
       return plain(
-        page("/pricing", "", undefined, liveOrigins.has(url.origin)),
+        page("/pricing", "", undefined, !!ctx),
         "text/html",
       );
     return new Response(null, {
@@ -553,6 +560,13 @@ async function route(
         route: p,
         context: batch.flagged ? "batch fail" : "batch pass",
       });
+      if (!sampleOnly && !batch.flagged)
+        emitOpsEvent(ctx, {
+          kind: "funnel",
+          stage: "own_data_success",
+          route: p,
+          context: "batch pass",
+        });
       return json({ ...batch, proUpgrade: proUpgrade(checkout) });
     } catch {
       return fail(
@@ -639,7 +653,7 @@ async function route(
       });
     if (Object.hasOwn(routes, p))
       return plain(
-        page(p, "/checkout/pro", undefined, liveOrigins.has(url.origin)),
+        page(p, "/checkout/pro", undefined, !!ctx),
         "text/html",
       );
   }
@@ -781,12 +795,20 @@ async function route(
     if (!(sampleOnly && source === "auto" && p === "/api/verify"))
       emitOpsEvent(ctx, { kind: "funnel", stage, route: p, context });
     reportFailures(ctx, p, context, report.results);
-    if (p === "/api/export" && report.xml) {
-      if (!sampleOnly && !(await db.reserve()))
+    if (!sampleOnly && report.xml) {
+      if (p === "/api/export" && !(await db.reserve()))
         return fail(
           "Two free declarations exported this month. Upgrade to Pro for more.",
           429,
         );
+      emitOpsEvent(ctx, {
+        kind: "funnel",
+        stage: "own_data_success",
+        route: p,
+        context,
+      });
+    }
+    if (p === "/api/export" && report.xml) {
       return json({ ...report, rows });
     }
     return json({
@@ -818,10 +840,11 @@ const handler = {
       env,
       id,
       liveOrigins.has(url.origin) &&
-        req.headers.get("x-pistack-internal") !== "1"
+        url.searchParams.get("internal") !== "1" &&
+        !/^(1|true)$/i.test(req.headers.get("x-pistack-internal") || "")
         ? {
             execution: ctx,
-            userAgent: req.headers.get("user-agent") || "ClearCBAM",
+            userAgent: req.headers.get("user-agent") || "",
           }
         : undefined,
     );

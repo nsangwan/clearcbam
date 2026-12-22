@@ -862,6 +862,7 @@ it("enables the beacon on both live origins only", async () => {
   for (const host of [
     primary,
     "https://cbam.pistacks.com",
+    primary + "/?internal=1",
     "https://unit.test",
   ]) {
     const html = await (
@@ -871,8 +872,10 @@ it("enables the beacon on both live origins only", async () => {
         createExecutionContext(),
       )
     ).text();
+    expect(html).toContain('<form id="declarationForm">');
+    expect(html).toMatch(/src="\/app\.js\?v=\d+"/);
     expect(html.includes("ops.pistacks.com/beacon.js")).toBe(
-      host !== "https://unit.test",
+      host !== "https://unit.test" && !host.includes("?internal=1"),
     );
   }
 });
