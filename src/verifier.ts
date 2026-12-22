@@ -276,6 +276,7 @@ export function verifyBatch(raw: string, jsonBody: boolean) {
     ...check(row),
   }));
   return {
+    rows,
     sampleOnly: rows.every(isSampleRow),
     results,
     total: D.sum(...results.map((r) => r.total)).toFixed(),

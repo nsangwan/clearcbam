@@ -556,3 +556,22 @@ if ($("#activate"))
     }
     $("#key").value = "";
   };
+
+document.querySelectorAll?.(".price-feedback form").forEach((feedback) => {
+  feedback.onsubmit = async (event) => {
+    event.preventDefault();
+    const status = feedback.nextElementSibling;
+    const submit = feedback.querySelector("button");
+    submit.disabled = true;
+    status.textContent = "Sending…";
+    try {
+      await api("/api/price-feedback", Object.fromEntries(new FormData(feedback)));
+      feedback.hidden = true;
+      feedback.reset();
+      status.textContent = "Thanks — Nitin will follow up directly.";
+    } catch {
+      status.textContent = "Couldn’t send feedback. Check your email address and try again.";
+      submit.disabled = false;
+    }
+  };
+});

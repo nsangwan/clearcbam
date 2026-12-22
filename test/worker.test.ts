@@ -977,7 +977,9 @@ it("keeps discovery, malformed input and synthetic calls out of live telemetry",
       "verify_and_compile_cbam_declaration",
     );
     expect(custom.result.isError).toBe(false);
-    expect(mock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).stage))
+    expect(mock.mock.calls
+      .filter(([url]) => url === "https://ops.pistacks.com/v1/ingest")
+      .map(([, init]) => JSON.parse(String(init?.body)).stage))
       .toEqual(["mcp_call", "mcp_call", "own_data_success"]);
   } finally {
     mock.mockRestore();

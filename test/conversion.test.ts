@@ -549,7 +549,9 @@ it("excludes automatic fixtures, preserves demo quota and counts custom and batc
     await submit("/api/verify", edited, "auto");
     await submit("/api/v1/batch-verify", [sample], "import");
     await submit("/api/v1/batch-verify", [edited], "import");
-    expect(spy.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).stage))
+    expect(spy.mock.calls
+      .filter(([url]) => url === "https://ops.pistacks.com/v1/ingest")
+      .map(([, init]) => JSON.parse(String(init?.body)).stage))
       .toEqual([
         "sample_run", "real_run", "own_data_success",
         "sample_run", "real_run", "own_data_success",

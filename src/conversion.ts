@@ -569,3 +569,59 @@ export async function handleLeadRequest(
     200,
   );
 }
+
+export async function handlePriceFeedback(req: Request, env: Env, raw: string) {
+  if (req.method !== "POST") return conversionJson({ error: "Use POST" }, 405);
+  let data;
+  try {
+    data = JSON.parse(raw);
+  } catch {
+    return conversionJson({ error: "Expected JSON" }, 400);
+  }
+  const email = typeof data?.email === "string" ? data.email.trim() : "";
+  if (
+    email.length > 254 ||
+    !SINGLE_LINE_RE.test(email) ||
+    !EMAIL_RE.test(email)
+  )
+    return conversionJson({ error: "Enter a valid email address." }, 400);
+  const note = typeof data.note === "string" ? data.note.trim() : "";
+  const targetPrice = String(
+    data.targetPrice ??
+      note.match(/^(?:[$€£]\s*)?\d+(?:[.,]\d{1,2})?/)?.[0] ??
+      "",
+  ).trim();
+  if (
+    note.length > 500 ||
+    targetPrice.length > 80 ||
+    (note && !SINGLE_LINE_RE.test(note)) ||
+    (targetPrice && !SINGLE_LINE_RE.test(targetPrice))
+  )
+    return conversionJson({ error: "Invalid price or note." }, 400);
+  const ip = req.headers.get("cf-connecting-ip");
+  if (
+    ip &&
+    !(await checkRateLimit(env, "feedback", await sha256Hex(ip), 5, 60000))
+  )
+    return conversionJson({ error: "Try again in a minute." }, 429);
+  try {
+    const response = await fetch(
+      "https://ops.pistacks.com/v1/evals/price-feedback",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          app: "clearcbam",
+          email,
+          targetPrice,
+          note,
+          plan: "pro",
+          timestamp: new Date().toISOString(),
+        }),
+        signal: AbortSignal.timeout(5000),
+      },
+    );
+    if (response.ok) return conversionJson({ ok: true }, 200);
+  } catch {}
+  return conversionJson({ error: "Feedback unavailable. Please retry." }, 502);
+}

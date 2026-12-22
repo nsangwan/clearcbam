@@ -1,3 +1,4 @@
+import { captureRun } from "./evals";
 export { CbamWorkspaceDO } from "./workspace";
 import registry from "../server.json";
 import * as Sentry from "@sentry/cloudflare";
@@ -28,6 +29,7 @@ import {
   handleConfigRequest,
   handleIntentRequest,
   handleLeadRequest,
+  handlePriceFeedback,
 } from "./conversion";
 type Bindings = Env & { POLAR_WEBHOOK_SECRET?: string };
 const base = "https://clearcbam.pistacks.com",
@@ -272,7 +274,7 @@ const tools = [
   },
 ];
 type Stub = DurableObjectStub<import("./workspace").CbamWorkspaceDO>;
-async function mcp(body: string, db: Stub, ctx: OpsContext) {
+async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, started: number) {
   let m;
   try {
     m = JSON.parse(body);
@@ -453,6 +455,7 @@ async function mcp(body: string, db: Stub, ctx: OpsContext) {
   // An IP identifies a free quota bucket, never a paying principal.
   if (report.xml && !sampleOnly && !(await db.reserve(false, true)))
     return result({ error: "Monthly export limit reached" }, true);
+  captureRun(ctx, req, started, sampleOnly, normalized, report);
   if (report.xml) {
     recordCall();
     emitOpsEvent(ctx, {
@@ -519,6 +522,7 @@ async function route(
   workspace: string,
   ctx: OpsContext,
 ) {
+  const started = Date.now();
   const url = new URL(req.url),
     p = url.pathname,
     post = req.method === "POST";
@@ -567,6 +571,7 @@ async function route(
     }
     return new Response(null, { status: 307, headers });
   }
+  if (p === "/api/price-feedback") return handlePriceFeedback(req, env, raw);
   if (p === "/api/v1/config") return handleConfigRequest(req, env, checkout);
   if (p === "/api/v1/intent")
     return handleIntentRequest(req, env, raw);
@@ -583,7 +588,8 @@ async function route(
       type === "application/json" ||
       (type !== "text/csv" && /^\s*[\[{]/.test(raw));
     try {
-      const { sampleOnly, ...batch } = verifyBatch(raw, jsonBody);
+      const { rows, sampleOnly, ...batch } = verifyBatch(raw, jsonBody);
+      captureRun(ctx, req, started, sampleOnly, rows, batch);
       emitOpsEvent(ctx, {
         kind: "funnel",
         stage: sampleOnly ? "sample_run" : "real_run",
@@ -620,7 +626,7 @@ async function route(
     if (!bearer || !(await license(bearer, env, db)))
       return fail("Invalid Polar license", 401);
   }
-  if (post && p === "/mcp") return mcp(raw, db, ctx);
+  if (post && p === "/mcp") return mcp(raw, db, ctx, req, started);
   if (!post) {
     if (p === "/robots.txt")
       return plain(
@@ -843,14 +849,17 @@ async function route(
       });
     }
     if (p === "/api/export" && report.xml) {
+      captureRun(ctx, req, started, sampleOnly, rows, report);
       return json({ ...report, rows });
     }
-    return json({
+    const verification = {
       results: report.results,
       total: report.total,
       mass: report.mass,
       unit: report.unit,
-    });
+    };
+    captureRun(ctx, req, started, sampleOnly, rows, verification);
+    return json(verification);
   }
   return fail("Not found", 404);
 }
