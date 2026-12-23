@@ -926,10 +926,31 @@ it("keeps discovery, malformed input and synthetic calls out of live telemetry",
       checkoutUrl: primary + "/checkout/pack29",
       wiseInvoice: { api: primary + "/api/v1/lead" },
     };
-    for (const method of ["initialize", "tools/list"])
-      expect((await send(method, {})).result._meta.upgrade).toMatchObject(
-        upgrade,
-      );
+    const listing = (await send("tools/list", {})).result;
+    const offer = listing._meta.upgrade;
+    expect(offer).toMatchObject(upgrade);
+    expect(offer.pro.checkoutUrl).toBe(primary + "/checkout/pro");
+    expect((await send("initialize", {})).result._meta.upgrade).toEqual(offer);
+    for (const tool of listing.tools) {
+      expect(tool._meta.upgrade).toEqual(offer);
+      for (const text of [
+        "$29 One-Time CBAM Filing Pack",
+        "One extra declaration export (XML, CSV and audit JSON)",
+        "No expiry. No auto-renewal.",
+        primary + "/checkout/pack29",
+        "ClearCBAM Pro ($149/mo)",
+        "unlimited quarterly and annual CBAM XML draft exports",
+        "100 AI mill-sheet extraction attempts/month",
+        "unlimited single-use supplier portal links",
+        primary + "/checkout/pro",
+        "2 declaration exports and 2 AI attempts per month",
+        "Wise B2B invoice",
+        primary + "/api/v1/lead",
+        "Polar checkout or order ID",
+        "Authorization: Bearer <key>",
+      ]) expect(tool.description).toContain(text);
+      expect(tool.description.indexOf("$29")).toBeLessThan(tool.description.indexOf("$149"));
+    }
     for (const args of [
       null,
       [],
@@ -966,7 +987,8 @@ it("keeps discovery, malformed input and synthetic calls out of live telemetry",
       expect(bad.error.code).toBe(-32602);
       expect(bad.error.data.repairHint).toContain(primary + "/checkout/pro");
     }
-    await send("tools/call", sample, "verify_and_compile_cbam_declaration");
+    const compiled = await send("tools/call", sample, "verify_and_compile_cbam_declaration");
+    expect(compiled.result._meta.upgrade).toEqual(offer);
     expect(mock).not.toHaveBeenCalled();
     expect(
       (await send("tools/call", { cn: "76042100" })).result._meta,

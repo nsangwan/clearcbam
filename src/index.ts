@@ -239,6 +239,37 @@ const props = Object.fromEntries(
     ];
   }),
 );
+const billing = {
+  pricingUrl: base + "/pricing",
+  freeTier: { exportsPerMonth: 2, aiAttemptsPerMonth: 2 },
+  checkout: { pack29: packCheckout, pro: checkout },
+  wiseInvoice: {
+    url: base + "/pricing",
+    api: base + "/api/v1/lead",
+    currencies: [...BILLING_CURRENCIES],
+    email: "nitin@pistacks.com",
+  },
+};
+const recovery = {
+  pack: `Restore the pack with your Polar checkout or order ID at ${billing.pricingUrl} and export in that browser.`,
+  pro: "Use the Pro license key from your Polar receipt email as Authorization: Bearer <key> on /mcp.",
+};
+const mcpUpgrade = {
+  ...packOffer,
+  ...billing,
+  pro: { ...packOffer.pro, autoRenew: true },
+  recovery,
+};
+const { pro, freeTier, wiseInvoice } = mcpUpgrade;
+const upgradeDescription = [
+  `${packOffer.price} ${packOffer.plan} (browser only). ${packOffer.deliverables[0]} ${packCheckout}`,
+  `${pro.plan} (${pro.price}) includes unlimited quarterly and annual CBAM XML draft exports, 100 AI mill-sheet extraction attempts/month and unlimited single-use supplier portal links. ${checkout}`,
+  `Free includes ${freeTier.exportsPerMonth} declaration exports and ${freeTier.aiAttemptsPerMonth} AI attempts per month, unlimited manual checks and supplier links.`,
+  `Request a Wise B2B invoice at ${wiseInvoice.url}?wise=pack29#wise or POST ${wiseInvoice.api}`,
+  recovery.pack,
+  recovery.pro,
+].join("\n");
+
 const compileTitle = "Verify and compile a CBAM declaration";
 const lookupTitle = "Look up CBAM rules by CN code";
 const tools = [
@@ -253,7 +284,7 @@ const tools = [
       openWorldHint: false,
     },
     description:
-      "Run 22 checks and compile draft XML. Each successful export consumes one monthly quota slot. Use tonnes, tCO2e, MWh, tCO2e/MWh and EUR. defaultEmissions is the unverified part of precursorEmissions. Pass a flat JSON object (or array of matching rows). Example: " +
+      "Run 22 checks and compile draft XML. Each successful non-sample free export uses one monthly slot. Use tonnes, tCO2e, MWh, tCO2e/MWh and EUR. defaultEmissions is the unverified part of precursorEmissions. Pass a flat JSON object (or array of matching rows). Example: " +
       JSON.stringify(sample),
     inputSchema: {
       type: "object",
@@ -292,7 +323,11 @@ const tools = [
       examples: [{ cn: sample.cn }],
     },
   },
-];
+].map((tool) => ({
+  ...tool,
+  description: tool.description + "\n\n" + upgradeDescription,
+  _meta: { upgrade: mcpUpgrade },
+}));
 type Stub = DurableObjectStub<import("./workspace").CbamWorkspaceDO>;
 async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, started: number) {
   let m;
@@ -317,18 +352,6 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
   if (m?.jsonrpc !== "2.0" || typeof m.method !== "string")
     return error(-32600, "Invalid Request");
   if (m.id === undefined) return new Response(null, { status: 202 });
-  const billing = {
-    pricingUrl: base + "/pricing",
-    freeTier: { exportsPerMonth: 2 },
-    checkout: { pack29: packCheckout, pro: checkout },
-    wiseInvoice: {
-      url: base + "/pricing",
-      api: base + "/api/v1/lead",
-      currencies: [...BILLING_CURRENCIES],
-      email: "nitin@pistacks.com",
-    },
-  };
-  const mcpUpgrade = { ...packOffer, ...billing };
   const metadata = (repairHint: string) => ({
     upgrade: mcpUpgrade,
     repairHint,
@@ -383,7 +406,7 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
         content: [
           {
             type: "text",
-            text: JSON.stringify({ ...v, upgrade: mcpUpgrade, proUpgrade: { ...billing, ...packOffer.pro, autoRenew: true } }),
+            text: JSON.stringify({ ...v, upgrade: mcpUpgrade, proUpgrade: { ...billing, ...mcpUpgrade.pro } }),
           },
         ],
         isError,
