@@ -980,7 +980,19 @@ it("keeps discovery, malformed input and synthetic calls out of live telemetry",
     expect(mock.mock.calls
       .filter(([url]) => url === "https://ops.pistacks.com/v1/ingest")
       .map(([, init]) => JSON.parse(String(init?.body)).stage))
-      .toEqual(["mcp_call", "mcp_call", "own_data_success"]);
+      .toEqual(["mcp_call", "real_run", "mcp_call", "own_data_success"]);
+    const compile = () => send("tools/call", { ...sample, operator: "Custom mill" },
+      "verify_and_compile_cbam_declaration");
+    expect((await compile()).result.isError).toBe(false);
+    mock.mockClear();
+    const locked = (await compile()).result;
+    expect(locked.isError).toBe(true);
+    expect(locked._meta).toMatchObject({ upgrade, repairHint: expect.stringContaining("Bearer") });
+    const payload = JSON.parse(locked.content[0].text);
+    expect(payload.status).toBe(402);
+    expect(payload).not.toHaveProperty("xml");
+    expect(mock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).stage))
+      .toEqual(["real_run"]);
   } finally {
     mock.mockRestore();
   }

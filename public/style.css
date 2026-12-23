@@ -136,9 +136,23 @@ button:hover,
 .samples button {
   border-radius: 24px;
   font-size: 13px;
-  flex: 1 1 290px;
+  flex: 1 1 230px;
   min-height: 52px;
   line-height: 1.35;
+}
+#upload {
+  background: var(--yellow);
+  border-color: var(--yellow);
+}
+#upload:hover {
+  background: #f5ca00;
+}
+#upload:before {
+  display: none;
+}
+.actions #export {
+  width: 100%;
+  margin-bottom: 9px;
 }
 .samples .selected {
   background: #fff4b6;

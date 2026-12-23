@@ -441,7 +441,7 @@ describe("Frontend conversion markers", () => {
       const html = await res.text();
       expect(html).toContain('id="checkout-success-banner"');
       expect(html).toContain('id="checkout-success-dismiss"');
-      expect(html).toContain("ClearCBAM Pro payment received");
+      expect(html).toContain("Check your ClearCBAM Pro access");
       expect(html).toContain('class="wise-invoice-panel"');
       expect(html).toContain('class="wise-invoice-form"');
       expect(html).toContain('name="website"');
@@ -590,4 +590,44 @@ it("returns canonical checkout after two successful custom exports", async () =>
   } finally {
     spy.mockRestore();
   }
+});
+
+it("routes Polar success and cancellation to the initiating host without sharing credentials", async () => {
+  const alias = "https://cbam.pistacks.com";
+  for (const [origin, other] of [[LIVE_ORIGIN, alias], [alias, LIVE_ORIGIN]]) {
+    const start = await runWorker("/checkout/pro?internal=1", {
+      headers: { "sec-fetch-mode": "navigate", "sec-fetch-user": "?1" },
+    }, {}, origin);
+    const cookies = start.headers.getSetCookie();
+    const marker = cookies.find(c => c.startsWith("__Secure-clearcbam_return="))!;
+    expect(marker).toContain("Domain=pistacks.com");
+    expect(cookies.find(c => c.startsWith("cbam="))).not.toContain("Domain=");
+    const headers = { cookie: marker.split(";")[0] };
+    for (const path of ["/", "/?checkout=success&checkout_id=private"]) {
+      const returned = await runWorker(path, { headers }, {}, other);
+      expect(returned.status).toBe(302);
+      expect(returned.headers.get("location")).toBe(origin + path.split("&")[0]);
+      expect(returned.headers.get("set-cookie")).toContain("Max-Age=0;");
+      const same = await runWorker(path, { headers }, {}, origin);
+      expect(same.status).toBe(200);
+      expect(same.headers.get("set-cookie")).toContain("Max-Age=0;");
+    }
+  }
+});
+
+it("limits stateless REST exports without granting paid access by IP", async () => {
+  const submit = (ip = "192.0.2.225") => runWorker("/api/export?internal=1", {
+    method: "POST",
+    headers: { "cf-connecting-ip": ip },
+    body: JSON.stringify({ ...sample, operator: "Another mill" }),
+  });
+  for (let i = 0; i < 2; i++) {
+    const response = await submit();
+    expect(response.status).toBe(200);
+    expect(response.headers.has("set-cookie")).toBe(false);
+  }
+  const locked = await submit();
+  expect(locked.status).toBe(402);
+  expect(await locked.json()).not.toHaveProperty("xml");
+  expect((await submit("192.0.2.226")).status).toBe(200);
 });

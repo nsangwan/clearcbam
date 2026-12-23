@@ -38,7 +38,8 @@ type Bindings = Env & {
 };
 const base = "https://clearcbam.pistacks.com",
   key = "60d36106cfa14c2582b76bf2c9d2872f";
-const liveOrigins = new Set([base, "https://cbam.pistacks.com"]);
+const alias = "https://cbam.pistacks.com";
+const liveOrigins = new Set([base, alias]);
 export type OpsPayload = { route: string; context: string } & (
   | {
       kind: "funnel";
@@ -117,6 +118,9 @@ const serverCardCors = {
 };
 const checkout = base + "/checkout/pro";
 const checkoutCookie = "__Host-clearcbam_checkout";
+// Only a routing hint is shared. Never use this cookie for identity or access.
+const returnCookie = "__Secure-clearcbam_return";
+const returnScope = "; Domain=pistacks.com; Path=/; HttpOnly; Secure; SameSite=Lax";
 
 function trackLive(req: Request, url: URL) {
   return (
@@ -456,9 +460,15 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
       ? ["Row " + (index + 1) + " needs " + fields.join(", ")]
       : [];
   });
+  if (!sampleOnly)
+    emitOpsEvent(ctx, { kind: "funnel", stage: "real_run", route: "/mcp", context });
   // An IP identifies a free quota bucket, never a paying principal.
   if (report.xml && !sampleOnly && !(await db.reserve(false, true)))
-    return result({ error: "Monthly export limit reached" }, true);
+    return result({
+      error: "Monthly export limit reached",
+      status: 402,
+      repairHint: "Retry next month or send your Pro license as Authorization: Bearer <key> to /mcp.",
+    }, true);
   captureRun(ctx, req, started, sampleOnly, normalized, report);
   if (report.xml) {
     recordCall();
@@ -561,6 +571,14 @@ async function route(
         "text/html",
       );
     const headers = new Headers({ location: destination });
+    if (liveOrigins.has(url.origin) && req.method === "GET" &&
+        req.headers.get("sec-fetch-mode") === "navigate" &&
+        req.headers.get("sec-fetch-user") === "?1")
+      headers.append(
+        "set-cookie",
+        returnCookie + "=" + (url.origin === alias ? "alias" : "primary") +
+          "; Max-Age=3600" + returnScope,
+      );
     if (ctx && activatedCheckout(req)) {
       emitOpsEvent(ctx, {
         kind: "funnel",
@@ -875,6 +893,30 @@ const handler = {
       cookie = req.headers
         .get("cookie")
         ?.match(/(?:^|; )cbam=([a-f0-9]{64})(?:;|$)/)?.[1];
+    // Polar currently returns to the alias on success and cancellation.
+    // Keep same-host checkout links so existing workspaces retain their data.
+    const success = url.searchParams.get("checkout") === "success";
+    const returnHost = req.headers.get("cookie")?.split(";")
+      .map(part => part.trim()).find(part => part.startsWith(returnCookie + "="));
+    const fromAlias = returnHost === returnCookie + "=alias";
+    const fromPrimary = returnHost === returnCookie + "=primary";
+    const returning = liveOrigins.has(url.origin) && url.pathname === "/" &&
+      req.method === "GET" && (success || !url.search) && (fromAlias || fromPrimary);
+    const clearReturn = returnCookie + "=; Max-Age=0" + returnScope;
+    const destination = fromAlias ? alias : base;
+    if (returning && destination !== url.origin) {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: destination + (success ? "/?checkout=success" : "/"),
+          "set-cookie": clearReturn,
+          "cache-control": "no-store",
+          "referrer-policy": "no-referrer",
+        },
+      });
+    }
+    const anonymousExport = !cookie && !req.headers.has("authorization") &&
+      req.method === "POST" && url.pathname === "/api/export";
     const secret = cookie || randomBytes(32).toString("hex");
     const id = hash(
       req.headers.has("authorization") &&
@@ -882,7 +924,9 @@ const handler = {
         ? "bearer:" + req.headers.get("authorization")!.replace(/^Bearer /i, "")
         : url.pathname === "/mcp"
           ? "mcp:" + req.headers.get("cf-connecting-ip")
-          : secret,
+          : anonymousExport
+            ? "export:" + req.headers.get("cf-connecting-ip")
+            : secret,
     );
     const res = await route(
       req,
@@ -900,9 +944,10 @@ const handler = {
       const asset = await env.ASSETS.fetch(req);
       if (asset.status !== 404) return asset;
     }
+    if (returning) res.headers.append("set-cookie", clearReturn);
     const isServerCard = url.pathname === "/.well-known/mcp/server-card.json";
     if (
-      !cookie &&
+      !cookie && !anonymousExport &&
       url.pathname !== "/api/v1/entitlement" &&
       url.pathname !== "/mcp" &&
       !isServerCard &&

@@ -345,6 +345,8 @@ function editor() {
         $("#pro").hidden = pro;
         const demo = source === "auto" || source === "preset";
         $("#ownData").hidden = !demo;
+        download.classList.toggle("primary", !demo);
+        download.textContent = demo ? "Compile sample XML ↓" : "Compile XML ↓";
         $("#proContext").textContent = "Get unlimited XML exports or request a Wise B2B invoice below.";
         const errors = data.results.flatMap((r, i) =>
           r.errors.map(
@@ -440,17 +442,31 @@ function editor() {
   const start = Number($(".samples").dataset.start);
   load([record[start]], 0, start, "auto");
   const panel = $("#import");
-  $("#ownData").onclick = () => {
-    panel.hidden = false;
-    $("#raw").focus();
-    panel.scrollIntoView({ block: "center" });
-  };
-  $("#upload").onclick = () => {
-    panel.hidden = !panel.hidden;
-  };
-  if (location.pathname === "/cbam-xml-validator") panel.hidden = false;
+  function showImport(open) {
+    panel.hidden = !open;
+    $("#upload").setAttribute("aria-expanded", String(open));
+    if (open) {
+      $("#raw").focus();
+      panel.scrollIntoView({ block: "center" });
+    }
+  }
+  $("#ownData").onclick = () => showImport(true);
+  $("#upload").onclick = () => showImport(panel.hidden);
+  if (location.pathname === "/cbam-xml-validator") showImport(true);
   $("#file").onchange = async (e) => {
-    $("#raw").value = await e.target.files[0].text();
+    const file = e.target.files[0];
+    if (!file) return;
+    $("#issue").textContent = "";
+    if (file.size > 200000) {
+      $("#issue").textContent = "Choose a file under 200 KB.";
+      return;
+    }
+    try {
+      const text = await file.text();
+      if (e.target.files[0] === file) $("#raw").value = text;
+    } catch {
+      $("#issue").textContent = "Could not read this file. Paste the records instead.";
+    }
   };
   $("#parse").onclick = async () => {
     $("#issue").textContent = "Reading…";
@@ -460,7 +476,9 @@ function editor() {
         ai: $("#ai").checked,
       });
       load(data.rows);
-      panel.hidden = true;
+      showImport(false);
+      if (matchMedia("(max-width: 850px)").matches)
+        $(".report").scrollIntoView();
       $("#issue").textContent = "";
       make("p", data.source + " · " + rows.length + " loaded", $("#pages"));
     } catch (e) {
