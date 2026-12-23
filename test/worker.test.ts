@@ -631,7 +631,7 @@ it("serves the broker license via GET and HEAD and lists it for discovery", asyn
   expect(response.status).toBe(200);
   const html = await response.text();
   for (const value of [
-    'href="https://pistacks.com"',
+    'href="https://hub.pistacks.com"',
     "mailto:hello@pistacks.com",
     "Free 50-declaration pilot",
     "/checkout/pro",
