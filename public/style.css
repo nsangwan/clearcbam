@@ -700,3 +700,17 @@ footer span {
   font-weight: 400;
   color: var(--gray);
 }
+
+#wise {
+  margin-bottom: 20px;
+  scroll-margin-top: 24px;
+}
+#recover,
+#activate {
+  margin-top: 10px;
+}
+.short hr {
+  border: 0;
+  border-top: 1px solid var(--line);
+  margin: 20px 0;
+}

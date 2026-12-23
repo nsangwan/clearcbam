@@ -51,7 +51,7 @@ describe("MCP discovery and conversion surfaces", () => {
     expect(card.pricing).toMatchObject({
       proPlan: "ClearCBAM Pro ($149/mo)",
       pricingUrl: primary + "/pricing",
-      checkoutUrl: "https://clearcbam.pistacks.com/checkout/pro",
+      checkoutUrl: "https://clearcbam.pistacks.com/checkout/pack29",
       wiseInvoiceUrl: primary + "/pricing",
       wiseInvoiceApi: primary + "/api/v1/lead",
       currencies: ["EUR", "GBP", "USD", "CAD"],

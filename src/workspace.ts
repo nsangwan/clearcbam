@@ -91,8 +91,31 @@ export class CbamWorkspaceDO extends DurableObject<Env> {
       (await licensed(this.env, license))
     );
   }
+  attachPack(order: string) {
+    this.set("pack:" + order, "1");
+  }
+  private async packs(spend = false) {
+    let available = 0;
+    for (const { k } of this.sql
+      .exec<{ k: string }>(
+        "SELECT k FROM state WHERE k LIKE 'pack:%' ORDER BY rowid",
+      )
+      .toArray()) {
+      const ledger = this.env.POLAR_LEDGER.getByName(k);
+      if (spend ? await ledger.spendPack() : await ledger.packAvailable()) {
+        if (spend) return 1;
+        available++;
+      } else {
+        this.sql.exec("DELETE FROM state WHERE k=?", k);
+      }
+    }
+    return available;
+  }
   async status() {
-    return this.usage(await this.hasLicense());
+    return {
+      ...this.usage(await this.hasLicense()),
+      packs: await this.packs(),
+    };
   }
   private usage(valid: boolean, licenseOnly = false) {
     const month = new Date().toISOString().slice(0, 7);
@@ -123,7 +146,7 @@ export class CbamWorkspaceDO extends DurableObject<Env> {
       if (tokens + 8192 > (pro ? 819200 : 16384)) return false;
       this.set("ai" + month, String(tokens + 8192));
     } else {
-      if (!pro && used >= 2) return false;
+      if (!pro && used >= 2) return !licenseOnly && !!(await this.packs(true));
       this.set(month, String(used + 1));
     }
     return true;

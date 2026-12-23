@@ -17,11 +17,37 @@ if (!$("#mill")) {
       link.search = "?internal=1";
   });
 }
+async function restorePack(id, output, attempts = 1) {
+  output.textContent = "Checking your filing pack…";
+  try {
+    for (let i = 0; i < attempts; i++) {
+      if (i) await new Promise(resolve => setTimeout(resolve, 2000));
+      if ((await api("/api/pack", { id })).available) {
+        output.textContent = "Filing pack ready. Return to your declaration to export.";
+        window.dispatchEvent(new Event("pack-ready"));
+        return;
+      }
+    }
+    output.textContent = "No unused pack found yet. Check your ID or retry on Pricing after Polar confirms payment.";
+  } catch {
+    output.textContent = "Couldn’t check your pack. Try again on Pricing.";
+  }
+}
+if ($("#recover")) $("#recover").onclick = () => {
+  const id = $("#receipt").value.trim();
+  $("#receipt").value = "";
+  restorePack(id, $("#restored"));
+};
 const checkoutBanner = $("#checkout-success-banner");
 if (checkoutBanner) {
   if (new URLSearchParams(location.search).get("checkout") === "success") {
     checkoutBanner.hidden = false;
-    if ($("#key")) $("#key").focus();
+    if (location.hash.startsWith("#pack=")) {
+      const id = location.hash.slice(6);
+      history.replaceState(null, "", location.pathname);
+      checkoutBanner.querySelector("strong").textContent = "One-Time Filing Pack";
+      restorePack(id, checkoutBanner.querySelector("p"), 6);
+    } else if ($("#key")) $("#key").focus();
   }
   const dismiss = $("#checkout-success-dismiss");
   if (dismiss) dismiss.onclick = () => (checkoutBanner.hidden = true);
@@ -273,7 +299,7 @@ function batchEditor() {
           rows.length +
           " shipments checked · " +
           total +
-          " tCO₂e. Upgrade for unlimited EU CBAM XML exports, supplier portals, or request a Wise B2B invoice below.";
+          " tCO₂e. Get one extra export for $29 or choose Pro for unlimited exports.";
       report.hidden = false;
     } catch (error) {
       status.textContent = error.message;
@@ -347,7 +373,7 @@ function editor() {
         $("#ownData").hidden = !demo;
         download.classList.toggle("primary", !demo);
         download.textContent = demo ? "Compile sample XML ↓" : "Compile XML ↓";
-        $("#proContext").textContent = "Get unlimited XML exports or request a Wise B2B invoice below.";
+        $("#proContext").textContent = "Get one extra export for $29 or choose Pro for unlimited exports.";
         const errors = data.results.flatMap((r, i) =>
           r.errors.map(
             (e) =>
@@ -411,7 +437,7 @@ function editor() {
           $("#proContext").textContent =
             "22/22 checks passed · " +
             fmt(data.total) +
-            " tCO₂e verified. Upgrade for unlimited EU CBAM XML exports, supplier portals, or request a Wise B2B invoice below.";
+            " tCO₂e verified. Get one extra export for $29 or choose Pro for unlimited exports.";
         download.disabled = false;
       } catch (e) {
         if (id === revision) {
@@ -468,7 +494,10 @@ function editor() {
       $("#issue").textContent = "Could not read this file. Paste the records instead.";
     }
   };
+  let importing = false;
   $("#parse").onclick = async () => {
+    if (importing) return;
+    importing = true;
     $("#issue").textContent = "Reading…";
     try {
       const data = await api("/api/extract", {
@@ -483,6 +512,8 @@ function editor() {
       make("p", data.source + " · " + rows.length + " loaded", $("#pages"));
     } catch (e) {
       $("#issue").textContent = e.message;
+    } finally {
+      importing = false;
     }
   };
   async function workspace() {
@@ -492,7 +523,8 @@ function editor() {
     $("#batchPro").hidden = pro;
     $("#quota").textContent = w.pro
       ? "Pro · Unlimited exports"
-      : Math.max(0, 2 - w.used) + " of 2 free exports left this month";
+      : Math.max(0, 2 - w.used) + " of 2 free exports left this month" +
+        (w.packs ? " · Filing packs available: " + w.packs : "");
     $("#certs").replaceChildren();
     w.certificates.forEach(
       (r) =>
@@ -506,10 +538,19 @@ function editor() {
         }),
     );
   }
-  workspace().catch(() => ($("#quota").textContent = "Workspace unavailable"));
+  const refreshQuota = () => workspace().catch(() => ($("#quota").textContent = "Workspace unavailable"));
+  window.addEventListener("pack-ready", refreshQuota);
+  window.addEventListener("focus", refreshQuota);
+  refreshQuota();
   download.onclick = async () => {
+    if (importing) {
+      $("#files").textContent = "Wait for the import to finish, then compile.";
+      return;
+    }
     const id = revision;
     download.disabled = true;
+    $("#singlePanel").inert = true;
+    $("#files").textContent = "Compiling…";
     try {
       const { xml, csv, ...audit } = await api(
         "/api/export",
@@ -517,6 +558,7 @@ function editor() {
         source === "auto" ? "preset" : source,
       );
       if (id !== revision) return;
+      $("#files").replaceChildren();
       if (!xml) throw Error("Check the declaration first.");
       for (const [ext, body] of [
         ["xml", xml],
@@ -530,11 +572,15 @@ function editor() {
       }
       if ($("#proContext"))
         $("#proContext").textContent =
-          "XML, CSV and audit JSON compiled. Upgrade for unlimited monthly EU CBAM XML exports or request a Wise B2B invoice below.";
-      workspace();
+          "XML, CSV and audit JSON compiled. Add an export for $29 or choose Pro for unlimited exports.";
+      refreshQuota();
     } catch (e) {
-      if (id === revision) $("#files").textContent = e.message;
+      if (id === revision) {
+        $("#files").textContent = e.message;
+        download.disabled = false;
+      }
     } finally {
+      $("#singlePanel").inert = false;
       if (id === revision) $("#pro").hidden = pro;
     }
   };

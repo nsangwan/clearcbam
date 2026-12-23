@@ -210,7 +210,7 @@ async function sendPolar(
           : "invalid",
       },
     }),
-    Object.assign({}, env, { SENTRY_DSN: "", POLAR_WEBHOOK_SECRET: key }),
+    Object.assign({}, env, { SENTRY_DSN: "", POLAR_PACK29_PRODUCT_ID: "test-pack", POLAR_WEBHOOK_SECRET: key }),
     ctx,
   );
   await waitOnExecutionContext(ctx);
@@ -920,9 +920,10 @@ it("keeps discovery, malformed input and synthetic calls out of live telemetry",
       return res.json<any>();
     };
     const upgrade = {
-      price: "$149/mo",
+      price: "$29", autoRenew: false,
+      pro: {price: "$149/mo"},
       freeTier: { exportsPerMonth: 2 },
-      checkoutUrl: primary + "/checkout/pro",
+      checkoutUrl: primary + "/checkout/pack29",
       wiseInvoice: { api: primary + "/api/v1/lead" },
     };
     for (const method of ["initialize", "tools/list"])
@@ -1185,4 +1186,54 @@ it("does not partially import a duplicate lot or truncated weight table", async 
     const text = [certificateHeader, "Net Weight", lot, ...tail].join("\n");
     expect((await post("/api/extract", { text })).status).toBe(400);
   }
+});
+
+it("spends one pack atomically across hosts, with terminal refunds and no Pro privileges", async () => {
+  const key = btoa(crypto.randomUUID());
+  const signer = new Webhook(key, { format: "raw" });
+  const checkout_id = crypto.randomUUID();
+  const id = crypto.randomUUID();
+  const deliver = (type: string, extra = {}) =>
+    sendPolar(key, signer, {
+      type, timestamp: new Date().toISOString(),
+      data: { id, checkout_id, product_id: "test-pack", ...extra },
+    });
+  const clients = ["clearcbam", "cbam"].map(host => {
+    const cookie = "cbam=" + crypto.randomUUID().replaceAll("-", "").repeat(2);
+    return (path: string, data: object) => exports.default.fetch(
+      "https://" + host + ".pistacks.com/api/" + path + "?internal=1",
+      { method: "POST", body: JSON.stringify(data), headers: { cookie } },
+    );
+  });
+  const recover = async (receipt: string, i = 0) =>
+    (await clients[i]("pack", { id: receipt })).json<any>();
+  const submit = (i: number) => clients[i]("export", { ...sample, operator: "Filing mill" });
+  for (const i of [0, 1]) {
+    expect((await submit(i)).status).toBe(200);
+    expect((await submit(i)).status).toBe(200);
+    expect((await submit(i)).status).toBe(402);
+  }
+  await deliver("order.created");
+  await deliver("order.paid", { product_id: "other" });
+  await deliver("order.paid", { subscription_id: "sub" });
+  await deliver("order.paid", { product: { organization_id: "other" } });
+  expect(await recover(id)).toEqual({ available: false });
+  expect((await deliver("order.paid")).status).toBe(200);
+  await deliver("order.created");
+  expect(await recover(checkout_id)).toEqual({ available: true });
+  expect(await recover(id, 1)).toEqual({ available: true });
+  const results = await Promise.all([submit(0), submit(1)]);
+  expect(results.map(r => r.status).sort()).toEqual([200, 402]);
+  await deliver("order.paid");
+  expect(await recover(id)).toEqual({ available: false });
+  expect((await submit(0)).status).toBe(402);
+  const second = { id: crypto.randomUUID(), checkout_id: crypto.randomUUID() };
+  await deliver("order.paid", second);
+  expect(await recover(second.id)).toEqual({ available: true });
+  await deliver("order.refunded", { ...second, status: "partially_refunded" });
+  expect(await recover(second.id)).toEqual({ available: true });
+  await deliver("order.refunded", second);
+  await deliver("order.paid", second);
+  expect((await submit(0)).status).toBe(402);
+  expect(await recover(second.checkout_id)).toEqual({ available: false });
 });

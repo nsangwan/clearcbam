@@ -5,10 +5,11 @@ export type BillingCurrency = (typeof BILLING_CURRENCIES)[number];
 
 const INTENT_MAX_BYTES = 4 * 1024;
 const LEAD_MAX_BYTES = 16 * 1024;
-const ALLOWED_PLANS = ["pro", "team", "enterprise"] as const;
+const ALLOWED_PLANS = ["pack29", "pro", "team", "enterprise"] as const;
 type LeadPlan = (typeof ALLOWED_PLANS)[number];
 
 const PLAN_LABELS: Record<LeadPlan, string> = {
+  pack29: "One-Time CBAM Filing Pack ($29)",
   pro: "ClearCBAM Pro ($149/mo)",
   team: "ClearCBAM Broker / Team ($349/mo)",
   enterprise: "ClearCBAM White-Label / Enterprise (custom)",
@@ -44,11 +45,21 @@ export function validatePolarCheckoutUrl(value: unknown): string | null {
 export function buildWorkspaceCheckoutUrl(
   env: Env,
   workspace?: string,
+  pack = false,
 ): string | null {
   const validated = validatePolarCheckoutUrl(
-    Reflect.get(env, "POLAR_CHECKOUT_URL"),
+    Reflect.get(env, pack ? "POLAR_PACK29_URL" : "POLAR_CHECKOUT_URL"),
   );
   if (!validated) return null;
+  if (pack) {
+    const product = Reflect.get(env, "POLAR_PACK29_PRODUCT_ID")?.trim();
+    const pro = validatePolarCheckoutUrl(env.POLAR_CHECKOUT_URL);
+    const path = new URL(validated).pathname;
+    if (!product || product === env.POLAR_PRODUCT_PRO ||
+        !/^\/[A-Za-z0-9_-]+\/?$/.test(path) ||
+        (pro && path.replace(/\/$/, "") === new URL(pro).pathname.replace(/\/$/, "")))
+      return null;
+  }
   if (!workspace) return validated;
   const url = new URL(validated);
   url.searchParams.set("reference_id", workspace);
@@ -129,6 +140,7 @@ export function handleConfigRequest(request: Request, env: Env, checkout: string
       ok: true,
       checkoutUrl,
       checkout: {
+        pack29: new URL("/checkout/pack29", checkout).href,
         pro: checkoutUrl,
       },
       currencies: [...BILLING_CURRENCIES],
@@ -615,7 +627,7 @@ export async function handlePriceFeedback(req: Request, env: Env, raw: string) {
           email,
           targetPrice,
           note,
-          plan: "pro",
+          plan: data.plan === "pack29" ? "pack29" : "pro",
           timestamp: new Date().toISOString(),
         }),
         signal: AbortSignal.timeout(5000),

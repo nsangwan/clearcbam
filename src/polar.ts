@@ -4,6 +4,23 @@ import { createHash } from "node:crypto";
 
 export const organizationId = "2ac2e0b7-0186-4cc8-bf1c-108d1e3171ab";
 export const benefitId = "cfa18e50-f46a-4092-a4e5-80e40c54fc00";
+export type PackBindings = {
+  POLAR_PACK29_PRODUCT_ID?: string;
+  POLAR_PACK29_URL?: string;
+};
+// Receipt IDs are bearer credentials. Never accept short invoice numbers.
+export const receiptId = (id: unknown): id is string =>
+  typeof id === "string" &&
+  /^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id);
+
+export async function findPack(env: Env, id: string) {
+  if (!receiptId(id)) return;
+  const order =
+    (await env.POLAR_LEDGER.getByName("checkout:" + id).target()) ?? id;
+  if (await env.POLAR_LEDGER.getByName("pack:" + order).packAvailable())
+    return order;
+}
+
 type Grant = { time: number; license?: string; revoked: boolean };
 const limit = 256 * 1024;
 
@@ -54,6 +71,27 @@ type Change = {
 // One object per subscription, including its orders, or per standalone order.
 // Synchronous storage makes comparison and updates atomic across deliveries.
 export class PolarLedger extends DurableObject<Env> {
+  // Every workspace and checkout alias spends from the same order object.
+  updatePack(state: "created" | "paid" | "refunded") {
+    const kv = this.ctx.storage.kv;
+    const prior = kv.get<string>("pack");
+    if (
+      !prior ||
+      state === "refunded" ||
+      (prior === "created" && state === "paid")
+    )
+      kv.put("pack", state);
+    return this.packAvailable();
+  }
+  packAvailable() {
+    return this.ctx.storage.kv.get("pack") === "paid";
+  }
+  spendPack() {
+    if (!this.packAvailable()) return false;
+    this.ctx.storage.kv.put("pack", "spent");
+    return true;
+  }
+
   // Dedicated paid:<order> objects share the binding, never the subscription
   // alarm. Persist the first wakeup and dedup marker in one transaction.
   async queuePaid(order: string) {
@@ -69,11 +107,16 @@ export class PolarLedger extends DurableObject<Env> {
 
   async alarm() {
     const storage = this.ctx.storage;
-    const delivery = storage.kv.get<{ attempts: number; key?: string } | "sent">("delivery");
+    const delivery = storage.kv.get<
+      { attempts: number; key?: string } | "sent"
+    >("delivery");
     if (!delivery || delivery === "sent") return;
     // Arm before network I/O so even an interrupted attempt has a retry.
     const delay = Math.min(3600, 30 * 2 ** delivery.attempts);
-    storage.kv.put("delivery", { ...delivery, attempts: delivery.attempts + 1 });
+    storage.kv.put("delivery", {
+      ...delivery,
+      attempts: delivery.attempts + 1,
+    });
     await storage.setAlarm(Date.now() + delay * 1000);
     try {
       const response = await fetch("https://ops.pistacks.com/v1/event", {
@@ -204,7 +247,7 @@ const validId = (id: unknown): id is string =>
 
 export async function polarWebhook(
   req: Request,
-  env: Env & { POLAR_WEBHOOK_SECRET?: string },
+  env: Env & PackBindings & { POLAR_WEBHOOK_SECRET?: string },
   trackPaid: boolean,
 ) {
   const fail = (status: number, error: string) =>
@@ -279,7 +322,59 @@ export async function polarWebhook(
     ].includes(type)
   )
     return received();
-  if (!env.POLAR_PRODUCT_PRO || !data) return received();
+  if (!data) return received();
+  const partialRefund =
+    data.status === "partially_refunded" ||
+    (data.status !== "refunded" &&
+      Number.isSafeInteger(data.refunded_amount) &&
+      Number.isSafeInteger(data.total_amount) &&
+      data.refunded_amount < data.total_amount);
+  const packProduct = env.POLAR_PACK29_PRODUCT_ID?.trim();
+  if (
+    order &&
+    packProduct &&
+    data.product_id === packProduct &&
+    data.product_id !== env.POLAR_PRODUCT_PRO
+  ) {
+    if (
+      data.subscription_id != null ||
+      [
+        data.organization_id,
+        data.product?.organization_id,
+        data.customer?.organization_id,
+      ].some((org) => org != null && org !== organizationId)
+    )
+      return received();
+    if (!receiptId(data.id) || !micros(event.timestamp))
+      return fail(400, "Invalid order");
+    if (type === "order.refunded" && partialRefund) return received();
+    const state =
+      type === "order.refunded" || data.status === "refunded"
+        ? "refunded"
+        : type === "order.paid" &&
+            data.paid !== false &&
+            (data.status == null || data.status === "paid")
+          ? "paid"
+          : "created";
+    try {
+      const active = await env.POLAR_LEDGER.getByName(
+        "pack:" + data.id,
+      ).updatePack(state);
+      if (receiptId(data.checkout_id))
+        await env.POLAR_LEDGER.getByName("checkout:" + data.checkout_id).link(
+          data.id,
+        );
+      const ref = data.metadata?.reference_id;
+      if (active && typeof ref === "string" && /^[a-f0-9]{64}$/.test(ref))
+        await env.CBAM_DO.getByName(ref).attachPack(data.id);
+      if (trackPaid && state === "paid")
+        await env.POLAR_LEDGER.getByName("paid:" + data.id).queuePaid(data.id);
+      return received();
+    } catch {
+      return fail(503, "Billing storage unavailable");
+    }
+  }
+  if (!env.POLAR_PRODUCT_PRO) return received();
   if (grant) {
     if (
       data.benefit_id !== benefitId ||
@@ -324,15 +419,7 @@ export async function polarWebhook(
         : type === "order.refunded"
           ? "refunded"
           : "created";
-    if (
-      state === "refunded" &&
-      (data.status === "partially_refunded" ||
-        (data.status !== "refunded" &&
-          Number.isSafeInteger(data.refunded_amount) &&
-          Number.isSafeInteger(data.total_amount) &&
-          data.refunded_amount < data.total_amount))
-    )
-      return received();
+    if (state === "refunded" && partialRefund) return received();
   } else if (
     [
       "subscription.revoked",

@@ -584,7 +584,7 @@ it("returns canonical checkout after two successful custom exports", async () =>
     expect((await submit()).status).toBe(200);
     const blocked = await submit();
     expect(blocked.status).toBe(402);
-    expect(await blocked.json()).toMatchObject({ checkoutUrl, proUpgrade: { checkoutUrl } });
+    expect(await blocked.json()).toMatchObject({ checkoutUrl: LIVE_ORIGIN + "/checkout/pack29", proUpgrade: { checkoutUrl } });
     expect(spy.mock.calls.filter(([, init]) =>
       JSON.parse(String(init?.body)).stage === "own_data_success")).toHaveLength(2);
   } finally {
@@ -630,4 +630,54 @@ it("limits stateless REST exports without granting paid access by IP", async () 
   expect(locked.status).toBe(402);
   expect(await locked.json()).not.toHaveProperty("xml");
   expect((await submit("192.0.2.226")).status).toBe(200);
+});
+
+it("offers Wise without a pack binding and sends configured checkout to Polar", async () => {
+  const fallback = await runWorker("/checkout/pack29");
+  expect(fallback.status).toBe(307);
+  expect(fallback.headers.get("location")).toBe("/pricing?wise=pack29#wise");
+  expect(await (await runWorker("/pricing?wise=pack29")).text()).toContain('id="wise" open');
+  const start = await runWorker("/checkout/pack29", {}, {
+    POLAR_PACK29_URL: "https://buy.polar.sh/test-pack", POLAR_PACK29_PRODUCT_ID: "test-pack",
+  });
+  expect(start.status).toBe(307);
+  expect(start.headers.get("location")).toMatch(/^https:\/\/buy\.polar\.sh\/test-pack\?reference_id=[a-f0-9]{64}$/);
+  const id = crypto.randomUUID();
+  const returned = await runWorker("/?checkout=success&checkout_id=" + id, {
+    headers: { cookie: "__Secure-clearcbam_return=alias" },
+  });
+  expect(returned.headers.get("location")).toBe("https://cbam.pistacks.com/?checkout=success#pack=" + id);
+});
+
+it("rejects disguised Pro links and deduplicates activated pack clicks independently", async () => {
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
+  try {
+    const headers = {
+      "user-agent": "Mozilla/5.0 Chrome/159.0",
+      "sec-fetch-mode": "navigate",
+      "sec-fetch-dest": "document",
+      "sec-fetch-user": "?1",
+      cookie: "__Host-clearcbam_checkout=1",
+    };
+    const bindings = {
+      POLAR_PACK29_URL: " " + env.POLAR_CHECKOUT_URL + "/?x=1#fragment ",
+      POLAR_PACK29_PRODUCT_ID: "test-pack",
+    };
+    const path = "/checkout/pack29";
+    const fallback = await runWorker(path, { headers }, bindings);
+    expect(fallback.headers.get("location")).toBe("/pricing?wise=pack29#wise");
+    expect(JSON.parse(String(spy.mock.calls[0][1]?.body))).toMatchObject({
+      stage: "upgrade_click", route: path, context: "pack29_wise",
+    });
+    await runWorker(path, { headers: { ...headers, cookie: "__Host-clearcbam_checkout_pack29=1" } });
+    await runWorker(path, { headers: { ...headers, purpose: "prefetch" } });
+    await runWorker(path + "?internal=1", { headers });
+    expect(spy).toHaveBeenCalledTimes(1);
+    await runWorker(path, { headers }, { ...bindings, POLAR_PACK29_URL: "https://buy.polar.sh/test-pack" });
+    expect(JSON.parse(String(spy.mock.calls[1][1]?.body))).toMatchObject({
+      stage: "upgrade_click", route: path, context: "pack29",
+    });
+  } finally {
+    spy.mockRestore();
+  }
 });

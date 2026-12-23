@@ -3,7 +3,7 @@ export { CbamWorkspaceDO } from "./workspace";
 import registry from "../server.json";
 import * as Sentry from "@sentry/cloudflare";
 import { createHash, randomBytes } from "node:crypto";
-import { polarWebhook, benefitId, organizationId, licensed } from "./polar";
+import { type PackBindings, receiptId, findPack, polarWebhook, benefitId, organizationId, licensed } from "./polar";
 export { PolarLedger } from "./polar";
 import {
   category,
@@ -32,7 +32,7 @@ import {
   handleLeadRequest,
   handlePriceFeedback,
 } from "./conversion";
-type Bindings = Env & {
+type Bindings = Env & PackBindings & {
   POLAR_WEBHOOK_SECRET?: string;
   OPS_EVAL_INGEST_TOKEN?: string;
 };
@@ -117,7 +117,18 @@ const serverCardCors = {
     "Content-Type, Authorization, Mcp-Session-Id, MCP-Protocol-Version",
 };
 const checkout = base + "/checkout/pro";
-const checkoutCookie = "__Host-clearcbam_checkout";
+const packCheckout = base + "/checkout/pack29";
+const packOffer = {
+  plan: "One-Time CBAM Filing Pack",
+  price: "$29",
+  autoRenew: false,
+  checkoutUrl: packCheckout,
+  deliverables: ["One extra declaration export (XML, CSV and audit JSON). No expiry. No auto-renewal."],
+  pro: proUpgrade(checkout),
+};
+const packHint = "$29 One-Time Filing Pack (no auto-renewal): " + packCheckout +
+  ". Export in your browser or retry next month. Pro ($149/mo): " + checkout;
+
 // Only a routing hint is shared. Never use this cookie for identity or access.
 const returnCookie = "__Secure-clearcbam_return";
 const returnScope = "; Domain=pistacks.com; Path=/; HttpOnly; Secure; SameSite=Lax";
@@ -130,7 +141,7 @@ function trackLive(req: Request, url: URL) {
   );
 }
 
-function activatedCheckout(req: Request) {
+function activatedCheckout(req: Request, checkoutCookie: string) {
   const h = req.headers;
   const ua = h.get("user-agent");
   return (
@@ -178,9 +189,10 @@ function buildServerCard() {
     pricing: {
       freeTier:
         "Free 22-rule EU CBAM emissions verification, CN code lookup, and 2 draft XML exports/month.",
+      pack: packOffer,
       proPlan: "ClearCBAM Pro ($149/mo)",
       pricingUrl: base + "/pricing",
-      checkoutUrl: checkout,
+      checkoutUrl: packCheckout,
       wiseInvoiceUrl: base + "/pricing",
       wiseInvoiceApi: base + "/api/v1/lead",
       currencies: [...BILLING_CURRENCIES],
@@ -305,11 +317,10 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
   if (m?.jsonrpc !== "2.0" || typeof m.method !== "string")
     return error(-32600, "Invalid Request");
   if (m.id === undefined) return new Response(null, { status: 202 });
-  const mcpProUpgrade = {
-    ...proUpgrade(checkout),
+  const billing = {
     pricingUrl: base + "/pricing",
     freeTier: { exportsPerMonth: 2 },
-    checkout: { pro: checkout },
+    checkout: { pack29: packCheckout, pro: checkout },
     wiseInvoice: {
       url: base + "/pricing",
       api: base + "/api/v1/lead",
@@ -317,8 +328,9 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
       email: "nitin@pistacks.com",
     },
   };
+  const mcpUpgrade = { ...packOffer, ...billing };
   const metadata = (repairHint: string) => ({
-    upgrade: mcpProUpgrade,
+    upgrade: mcpUpgrade,
     repairHint,
   });
   const ok = (
@@ -345,15 +357,14 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
       (name === tools[1].name
         ? "Pass an 8-digit CN code in arguments.cn."
         : "Use tools/list and pass 1–100 declaration rows with EORI, period, CN code, origin, mass and emissions.") +
-      " Polar " +
-      checkout +
+      " " + packHint +
       " · Wise " +
-      mcpProUpgrade.wiseInvoice.api;
+      mcpUpgrade.wiseInvoice.api;
     return error(-32602, message, {
       _meta: metadata(repairHint),
       repairHint,
       example: name === tools[1].name ? { cn: sample.cn } : sample,
-      upgrade: mcpProUpgrade,
+      upgrade: mcpUpgrade,
     });
   };
   const recordCall = () =>
@@ -372,7 +383,7 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
         content: [
           {
             type: "text",
-            text: JSON.stringify({ ...v, proUpgrade: mcpProUpgrade }),
+            text: JSON.stringify({ ...v, upgrade: mcpUpgrade, proUpgrade: { ...billing, ...packOffer.pro, autoRenew: true } }),
           },
         ],
         isError,
@@ -467,7 +478,7 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
     return result({
       error: "Monthly export limit reached",
       status: 402,
-      repairHint: "Retry next month or send your Pro license as Authorization: Bearer <key> to /mcp.",
+      repairHint: packHint + ". Send your Pro license as Authorization: Bearer <key> to /mcp.",
     }, true);
   captureRun(ctx, req, started, sampleOnly, normalized, report);
   if (report.xml) {
@@ -561,17 +572,19 @@ async function route(
   const raw = post ? await req.text() : "";
   if (raw.length > 200000) return fail("Too large", 413);
   if (
-    /^\/(?:api\/)?checkout(?:\/(?:pro|polar|monthly|pro-monthly))?\/?$/.test(p)
+    /^\/(?:api\/)?checkout(?:\/(?:pack29|pro|polar|monthly|pro-monthly))?\/?$/.test(p)
   ) {
     if (post) return fail("Use GET", 405);
-    const destination = buildWorkspaceCheckoutUrl(env, workspace);
-    if (!destination)
+    const pack = /\/pack29\/?$/.test(p);
+    const checkoutCookie = "__Host-clearcbam_checkout" + (pack ? "_pack29" : "");
+    const destination = buildWorkspaceCheckoutUrl(env, workspace, pack);
+    if (!pack && !destination)
       return plain(
         page("/pricing", "", undefined, !!ctx),
         "text/html",
       );
-    const headers = new Headers({ location: destination });
-    if (liveOrigins.has(url.origin) && req.method === "GET" &&
+    const headers = new Headers({ location: destination || "/pricing?wise=pack29#wise" });
+    if (destination && liveOrigins.has(url.origin) && req.method === "GET" &&
         req.headers.get("sec-fetch-mode") === "navigate" &&
         req.headers.get("sec-fetch-user") === "?1")
       headers.append(
@@ -579,12 +592,12 @@ async function route(
         returnCookie + "=" + (url.origin === alias ? "alias" : "primary") +
           "; Max-Age=3600" + returnScope,
       );
-    if (ctx && activatedCheckout(req)) {
+    if (ctx && activatedCheckout(req, checkoutCookie)) {
       emitOpsEvent(ctx, {
         kind: "funnel",
         stage: "upgrade_click",
         route: p,
-        context: "pro",
+        context: pack ? (destination ? "pack29" : "pack29_wise") : "pro",
       });
       headers.append(
         "set-cookie",
@@ -625,7 +638,7 @@ async function route(
           route: p,
           context: "batch pass",
         });
-      return json({ ...batch, proUpgrade: proUpgrade(checkout) });
+      return json({ ...batch, upgrade: packOffer, proUpgrade: proUpgrade(checkout) });
     } catch {
       return fail(
         "Send 1–25 shipment rows as a JSON array of objects or CSV with template headers.",
@@ -684,6 +697,7 @@ async function route(
           ...tools.map((x) => `- \`${x.name}\`: ${x.description}`),
           "",
           "## Pricing & Upgrade",
+          `- ${packHint}`,
           `- [Single-click Pro checkout](${base}/checkout/pro). Free tier includes 2 XML exports per month. Use POST ${base}/api/v1/entitlement with a Bearer license to check Pro access.`,
           `- [ClearCBAM Pricing](${base}/pricing): ClearCBAM Pro ($149/mo) for unlimited quarterly/annual CBAM XML exports, 100 AI mill-sheet extractions/month, and unlimited supplier portal links`,
           `- [Wise B2B Invoice](${base}/pricing): Request a Wise Business invoice in ${BILLING_CURRENCIES.join(", ")} (SEPA, Faster Payments, ACH, EFT) via POST ${base}/api/v1/lead or email nitin@pistacks.com`,
@@ -711,7 +725,7 @@ async function route(
       });
     if (Object.hasOwn(routes, p))
       return plain(
-        page(p, "/checkout/pro", undefined, !!ctx),
+        page(p, "/checkout/pro", undefined, !!ctx && !url.searchParams.has("checkout"), url.searchParams.get("wise") === "pack29"),
         "text/html",
       );
   }
@@ -723,6 +737,12 @@ async function route(
     } catch {
       return fail("Expected JSON");
     }
+  if (post && p === "/api/pack") {
+    if (!(await db.rateLimit("pack", 30, 60000))) return fail("Try again shortly.", 429);
+    const order = await findPack(env, data.id);
+    if (order) await db.attachPack(order);
+    return json({ available: !!order });
+  }
   if (post && p === "/api/license")
     return (await license(data.key, env, db))
       ? json({ pro: true })
@@ -859,9 +879,10 @@ async function route(
       if (p === "/api/export" && !(await db.reserve()))
         return json(
           {
-            error: "Two free declarations exported this month. Upgrade to Pro for more.",
+            error: "Two free declarations exported this month. Get one more for $29 with no auto-renewal.",
+            upgrade: packOffer, repairHint: packHint,
             proUpgrade: proUpgrade(checkout),
-            checkoutUrl: checkout,
+            checkoutUrl: packCheckout,
           },
           402,
         );
@@ -904,11 +925,14 @@ const handler = {
       req.method === "GET" && (success || !url.search) && (fromAlias || fromPrimary);
     const clearReturn = returnCookie + "=; Max-Age=0" + returnScope;
     const destination = fromAlias ? alias : base;
-    if (returning && destination !== url.origin) {
+    const checkoutId = url.searchParams.get("checkout_id");
+    const recover = success && receiptId(checkoutId) && url.pathname === "/" && req.method === "GET";
+    if (recover || (returning && destination !== url.origin)) {
       return new Response(null, {
         status: 302,
         headers: {
-          location: destination + (success ? "/?checkout=success" : "/"),
+          location: (returning ? destination : url.origin) + (success ? "/?checkout=success" : "/") +
+            (recover ? "#pack=" + checkoutId : ""),
           "set-cookie": clearReturn,
           "cache-control": "no-store",
           "referrer-policy": "no-referrer",
@@ -1005,6 +1029,7 @@ export default {
       liveOrigins.has(url.origin) &&
       !url.pathname.includes("/supplier/") &&
       !req.headers.has("authorization") &&
+      !url.searchParams.has("checkout_id") && url.pathname !== "/api/pack" &&
       url.pathname !== "/api/license"
         ? monitored
         : handler
