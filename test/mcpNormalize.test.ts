@@ -65,13 +65,17 @@ describe("MCP payload normalization", () => {
       specific_embedded_emissions: 1.8,
     };
     const res = await mcpCall("verify_and_compile_cbam_declaration", aliased);
-    expect(res.result.isError).toBe(false);
+    expect(res.result.isError).toBe(true);
     const parsed = JSON.parse(res.result.content[0].text);
-    expect(parsed.xml).toContain("<EORI>NL123456789</EORI>");
-    expect(parsed.xml).toContain("<Period>2026-Q4</Period>");
-    expect(parsed.xml).toContain("<CommodityCode>73181588</CommodityCode>");
+    expect(parsed.status).toBe(402);
+    expect(parsed).not.toHaveProperty("xml");
+    expect(parsed.results[0].errors).toEqual([]);
     expect(parsed.total).toBe("1800");
     expect(parsed.mass).toBe("1000");
+    const norm = normalizeMcpDeclarationArgs(aliased)!;
+    expect(norm[0].eori).toBe("NL123456789");
+    expect(norm[0].period).toBe("2026-Q4");
+    expect(norm[0].cn).toBe("73181588");
   });
 
   it("normalizes nested CBAM XML-like structures and header + goods array", async () => {
@@ -105,8 +109,10 @@ describe("MCP payload normalization", () => {
       },
     };
     const res = await mcpCall("verify_and_compile_cbam_declaration", nested);
-    expect(res.result.isError).toBe(false);
+    expect(res.result.isError).toBe(true);
     const parsed = JSON.parse(res.result.content[0].text);
+    expect(parsed.status).toBe(402);
+    expect(parsed).not.toHaveProperty("xml");
     expect(parsed.results).toHaveLength(2);
     expect(parsed.results.every((r: any) => r.errors.length === 0)).toBe(true);
     expect(parsed.mass).toBe("150");

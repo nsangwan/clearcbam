@@ -614,6 +614,68 @@ footer b {
   color: var(--ink);
   font-size: 14px;
 }
+#checkout-canceled-banner {
+  margin-top: 20px;
+  padding: 16px 20px;
+  border-radius: 10px;
+  border: 1px solid #d9c98a;
+  background: #fff9e6;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+}
+#checkout-canceled-banner[hidden] {
+  display: none;
+}
+#checkout-canceled-banner strong {
+  color: var(--ink);
+  font-size: 16px;
+}
+#checkout-canceled-banner p {
+  margin-top: 4px;
+  color: var(--ink);
+  font-size: 14px;
+}
+.cancel-reasons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin: 12px 0;
+}
+.cancel-reasons button {
+  font-size: 13px;
+  min-height: 34px;
+  padding: 6px 12px;
+  border-radius: 20px;
+}
+.cancel-reasons button.selected {
+  background: #fff4b6;
+  border-color: #b79b00;
+}
+#cancel-feedback-form:not([hidden]) {
+  display: grid;
+  gap: 10px;
+  max-width: 480px;
+  margin-top: 6px;
+}
+#cancel-feedback-status:empty {
+  display: none;
+}
+.pricing-highlight {
+  border-color: var(--ink);
+  border-width: 2px;
+}
+.price-sub {
+  font-size: 14px;
+  font-weight: 500;
+  color: var(--gray);
+  letter-spacing: 0;
+}
+.button:has(+ .price-feedback) {
+  margin-bottom: 0;
+}
 .wise-invoice-panel {
   margin-top: 14px;
   padding-top: 12px;

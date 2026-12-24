@@ -5,11 +5,12 @@ export type BillingCurrency = (typeof BILLING_CURRENCIES)[number];
 
 const INTENT_MAX_BYTES = 4 * 1024;
 const LEAD_MAX_BYTES = 16 * 1024;
-const ALLOWED_PLANS = ["pack29", "pro", "team", "enterprise"] as const;
+const ALLOWED_PLANS = ["pack29", "pass99", "pro", "team", "enterprise"] as const;
 type LeadPlan = (typeof ALLOWED_PLANS)[number];
 
 const PLAN_LABELS: Record<LeadPlan, string> = {
   pack29: "One-Time CBAM Filing Pack ($29)",
+  pass99: "Annual Importer Pass ($99 — 12 exports / 12 months)",
   pro: "ClearCBAM Pro ($149/mo)",
   team: "ClearCBAM Broker / Team ($349/mo)",
   enterprise: "ClearCBAM White-Label / Enterprise (custom)",
@@ -45,19 +46,38 @@ export function validatePolarCheckoutUrl(value: unknown): string | null {
 export function buildWorkspaceCheckoutUrl(
   env: Env,
   workspace?: string,
-  pack = false,
+  tier: boolean | "pro" | "pack29" | "pass99" = false,
 ): string | null {
-  const validated = validatePolarCheckoutUrl(
-    Reflect.get(env, pack ? "POLAR_PACK29_URL" : "POLAR_CHECKOUT_URL"),
-  );
+  const plan = tier === true ? "pack29" : tier === false ? "pro" : tier;
+  const urlKey =
+    plan === "pack29"
+      ? "POLAR_PACK29_URL"
+      : plan === "pass99"
+        ? "POLAR_PASS99_URL"
+        : "POLAR_CHECKOUT_URL";
+  const validated = validatePolarCheckoutUrl(Reflect.get(env, urlKey));
   if (!validated) return null;
-  if (pack) {
-    const product = Reflect.get(env, "POLAR_PACK29_PRODUCT_ID")?.trim();
+  if (plan !== "pro") {
+    const productKey =
+      plan === "pack29" ? "POLAR_PACK29_PRODUCT_ID" : "POLAR_PASS99_PRODUCT_ID";
+    const otherProductKey =
+      plan === "pack29" ? "POLAR_PASS99_PRODUCT_ID" : "POLAR_PACK29_PRODUCT_ID";
+    const otherUrlKey =
+      plan === "pack29" ? "POLAR_PASS99_URL" : "POLAR_PACK29_URL";
+    const product = Reflect.get(env, productKey)?.trim();
+    const otherProduct = Reflect.get(env, otherProductKey)?.trim();
     const pro = validatePolarCheckoutUrl(env.POLAR_CHECKOUT_URL);
+    const other = validatePolarCheckoutUrl(Reflect.get(env, otherUrlKey));
     const path = new URL(validated).pathname;
-    if (!product || product === env.POLAR_PRODUCT_PRO ||
-        !/^\/[A-Za-z0-9_-]+\/?$/.test(path) ||
-        (pro && path.replace(/\/$/, "") === new URL(pro).pathname.replace(/\/$/, "")))
+    const norm = (u: string) => new URL(u).pathname.replace(/\/$/, "");
+    if (
+      !product ||
+      product === env.POLAR_PRODUCT_PRO ||
+      (otherProduct && product === otherProduct) ||
+      !/^\/[A-Za-z0-9_-]+\/?$/.test(path) ||
+      (pro && norm(validated) === norm(pro)) ||
+      (other && norm(validated) === norm(other))
+    )
       return null;
   }
   if (!workspace) return validated;
@@ -135,13 +155,40 @@ export function handleConfigRequest(request: Request, env: Env, checkout: string
   const checkoutUrl = validatePolarCheckoutUrl(env.POLAR_CHECKOUT_URL)
     ? checkout
     : null;
+  const pack29Url = new URL("/checkout/pack29", checkout).href;
+  const pass99Url = new URL("/checkout/pass99", checkout).href;
   return conversionJson(
     {
       ok: true,
       checkoutUrl,
       checkout: {
-        pack29: new URL("/checkout/pack29", checkout).href,
+        pack29: pack29Url,
+        pass99: pass99Url,
         pro: checkoutUrl,
+      },
+      plans: {
+        pack29: {
+          plan: "One-Time CBAM Filing Pack",
+          priceUsd: 29,
+          exports: 1,
+          autoRenew: false,
+          checkoutUrl: pack29Url,
+        },
+        pass99: {
+          plan: "Annual Importer Pass",
+          priceUsd: 99,
+          exports: 12,
+          expiresDays: 365,
+          autoRenew: false,
+          checkoutUrl: pass99Url,
+        },
+        pro: {
+          plan: "ClearCBAM Pro",
+          monthlyUsd: 149,
+          exports: "unlimited",
+          autoRenew: true,
+          checkoutUrl,
+        },
       },
       currencies: [...BILLING_CURRENCIES],
       billing: {
@@ -627,7 +674,10 @@ export async function handlePriceFeedback(req: Request, env: Env, raw: string) {
           email,
           targetPrice,
           note,
-          plan: data.plan === "pack29" ? "pack29" : "pro",
+          plan:
+            data.plan === "pack29" || data.plan === "pass99"
+              ? data.plan
+              : "pro",
           timestamp: new Date().toISOString(),
         }),
         signal: AbortSignal.timeout(5000),

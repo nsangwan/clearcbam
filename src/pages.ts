@@ -38,7 +38,7 @@ export const routes: Record<string, [string, string, number?]> = {
   ],
   "/pricing": [
     "Pricing",
-    "Two free exports each month. Add one for $29 or go unlimited with Pro.",
+    "Unlimited free CBAM verification. Export EU Registry XML for $29 once, $99/yr (12 exports), or $149/mo Pro.",
   ],
   "/docs": [
     "How to use ClearCBAM",
@@ -95,14 +95,14 @@ export function proUpgrade(checkoutUrl: string) {
     price: "$149/mo",
     checkoutUrl,
     deliverables: [
-      "Unlimited quarterly and annual CBAM XML draft exports (free tier: 2/month)",
+      "Unlimited quarterly and annual CBAM XML draft exports (free tier: verification only)",
       "100 AI mill-sheet extraction attempts/month from supplier PDF text, CSVs and emails",
       "Unlimited single-use Supplier Portal links (/supplier/:token) with locked mill certificates",
       "Hosted Streamable HTTP MCP at https://clearcbam.pistacks.com/mcp",
     ],
   };
 }
-const priceFeedback = (plan: "pro" | "pack29") => `<details class="price-feedback">
+const priceFeedback = (plan: "pro" | "pack29" | "pass99") => `<details class="price-feedback">
 <summary>Need a lower price? Tell us what's fair.</summary>
 <form method="post" action="/api/price-feedback">
 <input type="hidden" name="plan" value="${plan}"><label>Email<input type="email" name="email" required maxlength="254" autocomplete="email"></label>
@@ -110,7 +110,9 @@ const priceFeedback = (plan: "pro" | "pack29") => `<details class="price-feedbac
 <button type="submit">Send feedback</button>
 </form><p role="status"></p></details>`;
 const packLink = `<a class="primary button" data-upgrade-tier="pack29" href="/checkout/pack29" target="_blank" rel="noopener">Get the $29 Filing Pack ↗</a>${priceFeedback("pack29")}`;
-const packCopy = "One extra declaration export with XML, CSV and audit JSON. No expiry. No auto-renewal.";
+const packCopy = "One EU Registry XML declaration export with CSV and audit JSON. No expiry. No auto-renewal.";
+const passLink = `<a class="primary button" data-upgrade-tier="pass99" href="/checkout/pass99" target="_blank" rel="noopener">Get the $99 Annual Pass ↗</a>${priceFeedback("pass99")}`;
+const passCopy = "12 EU Registry XML declaration exports over 12 months with CSV and audit JSON. Zero auto-renewal.";
 function wiseInvoicePanel(contextId: string, open = false) {
   const currencyOptions = BILLING_CURRENCIES.map(
     (ccy) => `<option value="${ccy}">${ccy}</option>`,
@@ -121,7 +123,7 @@ function wiseInvoicePanel(contextId: string, open = false) {
 <div class="grid">
 <label>Work email<input name="email" type="email" required autocomplete="email" placeholder="compliance@importer.eu"></label>
 <label>Company or customs brokerage<input name="company" type="text" required maxlength="120" autocomplete="organization" placeholder="Nordic Fasteners BV"></label>
-<label>Plan<select name="plan"><option value="pack29">One-Time CBAM Filing Pack — $29</option><option value="pro">ClearCBAM Pro — $149/mo</option><option value="team">Broker / Team — $349/mo</option><option value="enterprise">White-label / Enterprise — custom</option></select></label>
+<label>Plan<select name="plan"><option value="pack29">One-Time CBAM Filing Pack — $29</option><option value="pass99">Annual Importer Pass — $99 (12 exports)</option><option value="pro">ClearCBAM Pro — $149/mo</option><option value="team">Broker / Team — $349/mo</option><option value="enterprise">White-label / Enterprise — custom</option></select></label>
 <label>Billing currency<select name="currency" data-wise-currency>${currencyOptions}</select></label>
 </div>
 <label class="wise-notes">Notes (optional)<textarea name="notes" rows="2" maxlength="1000" placeholder="Monthly declarations, importer EORI count, or PO reference"></textarea></label>
@@ -133,9 +135,11 @@ function editor(start: number, checkout: string) {
   const pro = proUpgrade(checkout);
   const offer = (batch: boolean) => `<h3>One-Time Filing Pack · $29</h3>
 <p>${packCopy}</p>${packLink}
+<h3>Annual Importer Pass · $99</h3>
+<p>${passCopy}</p>${passLink}
 <h3>${pro.plan} · ${pro.price}</h3>
 <p id="${batch ? "batchProContext" : "proContext"}">Prepare batch CSV declarations, collect mill data through supplier portals and get unlimited EU CBAM XML exports.</p>
-<a class="button" ${batch ? 'data-ops-upgrade="batch-verify" ' : ""}data-upgrade-tier="pro" data-checkout-link="pro" data-upgrade-cta="post_run_pro" href="${checkout}">Subscribe to Pro ↗</a>
+<a class="button" ${batch ? 'data-ops-upgrade="batch-verify" ' : ""}data-upgrade-tier="pro" data-checkout-link="pro" data-upgrade-cta="post_run_pro" href="${checkout}">Subscribe to Pro ↗</a>${priceFeedback("pro")}
 <details><summary>All Pro features</summary><ul>${pro.deliverables.map((item) => `<li>${item}</li>`).join("")}</ul></details>
 ${wiseInvoicePanel(batch ? "batch" : "single")}`;
   const labels = [
@@ -189,10 +193,12 @@ export function page(
 <a href="/template.csv" download>Download template</a> · <a href="/#batch">Try Batch CSV</a>
 <h2>Compile XML through MCP</h2><p>Connect to <code>https://clearcbam.pistacks.com/mcp</code> and call <code>verify_and_compile_cbam_declaration</code> once with a shipment record. Review findings or retrieve a passing XML draft. <a href="/docs">Read the integration guide</a>.</p>
 <h2>Collect missing data from the mill</h2><p>Generate a single-use <code>/supplier/:token</code> link in the verifier. Non-EU operators enter production figures without a login. Submission locks the record for importer review.</p></article>`,
-    "/pricing": `<div class="grid"><section><h2>One-Time CBAM Filing Pack</h2><h3>$29</h3><p>${packCopy}</p>${packLink}
-${wiseInvoicePanel("pricing", wiseOpen)}
-<label>Polar checkout or order ID<input type="password" id="receipt" autocomplete="off"></label><button id="recover">Restore filing pack</button><p role="status" id="restored"></p></section>
-<section><h2>Free</h2><h3>$0</h3><p>2 declaration exports per month, unlimited manual checks, supplier links and 2 AI attempts.</p><a class="button" href="/">Open verifier</a><hr><h2>ClearCBAM Pro</h2><h3>$149 / month</h3><p>Unlimited declaration exports and 100 AI attempts per month in this browser workspace.</p>${checkout ? `<a class="button" data-upgrade-tier="pro" data-checkout-link="pro" data-upgrade-cta="pricing" href="${checkout}">Subscribe with Polar ↗</a>` : "<p>Polar checkout is unavailable. Request a Wise B2B invoice below.</p>"}<p>Already paid? Validate your Polar license for 24 hours of access in this browser.</p><label>Pro license key<input id="key" type="password" autocomplete="off" placeholder="CBAM…"></label><button id="activate">Validate license</button><p id="activation" role="status"></p></section></div>`,
+    "/pricing": `<div class="grid pricing-grid"><section><h2>One-Time CBAM Filing Pack</h2><h3>$29</h3><p>${packCopy}</p>${packLink}</section>
+<section class="pricing-highlight"><h2>Annual Importer Pass</h2><h3>$99 <span class="price-sub">one-time · 12 months</span></h3><p>${passCopy}</p>${passLink}</section>
+<section><h2>ClearCBAM Pro</h2><h3>$149 / month</h3><p>Unlimited XML declaration exports and 100 AI attempts per month in this browser workspace.</p>${checkout ? `<a class="button" data-upgrade-tier="pro" data-checkout-link="pro" data-upgrade-cta="pricing" href="${checkout}">Subscribe with Polar ↗</a>${priceFeedback("pro")}` : "<p>Polar checkout is unavailable. Request a Wise B2B invoice below.</p>"}<p>Already paid? Validate your Polar license for 24 hours of access in this browser.</p><label>Pro license key<input id="key" type="password" autocomplete="off" placeholder="CBAM…"></label><button id="activate">Validate license</button><p id="activation" role="status"></p></section>
+<section><h2>Free</h2><h3>$0</h3><p>Unlimited 22-rule verification, diagnostics, CN code lookup, on-screen summary preview, supplier links and 2 AI attempts/month. Downloadable EU Registry XML requires a paid plan.</p><a class="button" href="/">Open verifier</a></section></div>
+<section><h2>Restore a Filing Pack or Annual Pass</h2><p>Already paid for a $29 pack or $99 annual pass? Enter your Polar checkout or order ID to unlock your credits in this browser.</p><label>Polar checkout or order ID<input type="password" id="receipt" autocomplete="off"></label><button id="recover">Restore credits</button><p role="status" id="restored"></p></section>
+<section>${wiseInvoicePanel("pricing", wiseOpen)}</section>`,
     "/docs": `<article><h2>Import a declaration</h2><p>Start with a sample or <a href="/template.csv">download the CSV template</a>. Use the same keys for JSON or one key: value per line. Group up to 100 records by EORI, reporting period and quantity unit. Choose Import data to open a file or paste text. Review extracted fields before exporting.</p><h2>Check the calculation</h2><p>Add direct tCO₂e, electricity MWh × grid factor and precursor tCO₂e. Divide by net tonnes (MWh for electricity). Reported SEE may differ by up to 0.001. Fuel is contextual. Supply direct emissions separately. Defaults are a subset of precursor emissions. Enter net carbon paid in EUR and reference supporting proof. No deduction is calculated.</p><p>This gross calculation includes indirect emissions even where only direct emissions count for surrender. EORI checks cover format, not registration. CN codes use the Commission’s February 2026 benchmark workbook plus electricity. Check product-specific exclusions separately.</p><h2>Collect mill data</h2><p>Generate a single-use link valid for seven days. Share it privately with the operator. Refresh this browser to load submitted records from Supplier portal. Anyone with the link can submit.</p><h2>Connect an MCP client</h2><p>Use Streamable HTTP at <code>https://clearcbam.pistacks.com/mcp</code>. Call <code>lookup_cbam_cn_code_rules</code> with cn or <code>verify_and_compile_cbam_declaration</code> with a template row. Anonymous MCP exports share an IP quota. For Pro, send the Polar license as a Bearer token.</p></article>`,
     "/privacy":
       '<article><h2>Workspace data</h2><p>A browser cookie controls your workspace. Clearing it loses access. Verification sends records to Cloudflare Workers. Optional AI sends text to Workers AI. We store supplier invitations, certificates, usage and subscription status in Cloudflare SQLite Durable Objects. Expired unused links are cleared on subsequent invitations. Locked records persist until deletion is requested.</p><p>Polar processes checkout and validates license keys. We do not store the raw key. Sentry receives diagnostics and PiStack counts page views, tool runs, failed rule IDs and messages, upgrade clicks and subscription activations. These counts exclude mill records and workspace references. Separately, PiStack retains real declaration inputs and results for up to 30 days to check accuracy and troubleshoot issues. If you send price feedback, we share your email and note with PiStack for follow-up. Avoid personal data and use references for evidence. For deletion requests contact the <a href="https://github.com/nsangwan">maintainer</a> privately.</p></article>',
@@ -202,7 +208,7 @@ ${wiseInvoicePanel("pricing", wiseOpen)}
   const diagnostic = !mill && !info[p];
   const guidance = diagnostic
     ? `
-    <p>Upload a file or paste mill records, review flagged entries, then export your XML draft. Your first two exports each month are free.</p>
+    <p>Upload a file or paste mill records to run all 22 checks and preview totals for free. EU Registry XML export starts at $29 (one-time) or $99/year (12 exports).</p>
     <p class="checks">22 EU CBAM definitive-phase rules check CN codes, specific embedded emissions (SEE), EORI format and our 20% cap on unverified defaults.</p>
     ${p === "/india-steel-cbam-emissions-template" ? '<a href="/template.csv">Download the steel mill CSV template ↓</a>' : ""}`
     : "";
@@ -214,11 +220,11 @@ ${wiseInvoicePanel("pricing", wiseOpen)}
     : "";
   const checkoutBanner = mill
     ? ""
-    : `<section id="checkout-success-banner" role="status" aria-live="polite" hidden><div><strong>Check your ClearCBAM Pro access</strong><p>Check your Polar receipt email for your license key (<code>CBAM…</code>). Your workspace unlocks automatically after webhook confirmation, or <a href="/pricing#key">validate your license key on Pricing</a> to activate right away.</p></div><button type="button" id="checkout-success-dismiss">Dismiss</button></section>`;
+    : `<section id="checkout-success-banner" role="status" aria-live="polite" hidden><div><strong>Check your ClearCBAM Pro access</strong><p>Check your Polar receipt email for your license key (<code>CBAM…</code>). Your workspace unlocks automatically after webhook confirmation, or <a href="/pricing#key">validate your license key on Pricing</a> to activate right away.</p></div><button type="button" id="checkout-success-dismiss">Dismiss</button></section><section id="checkout-canceled-banner" role="status" aria-live="polite" hidden><div><strong>Checkout canceled — nothing was charged</strong><p>Tell us what stopped you or what price feels fair. One click sends a quick note to Nitin.</p><div class="cancel-reasons"><button type="button" data-cancel-reason="Price is too high for my volume">Price too high</button><button type="button" data-cancel-reason="Need a Wise B2B invoice instead">Need an invoice</button><button type="button" data-cancel-reason="Still testing with sample data">Still testing</button><button type="button" data-cancel-reason="Missing a CBAM field or feature">Missing a feature</button></div><form id="cancel-feedback-form" method="post" action="/api/price-feedback"><input type="hidden" name="plan" value="pass99"><label>Email<input type="email" name="email" required maxlength="254" autocomplete="email" placeholder="you@importer.eu"></label><label>What would make this work?<input name="note" maxlength="500" placeholder="Optional note or target price"></label><button type="submit">Send quick feedback</button></form><p id="cancel-feedback-status" role="status"></p></div><button type="button" id="checkout-canceled-dismiss">Dismiss</button></section>`;
   const content = mill
     ? `<section><h2 id="mill"></h2><form>${emissions}<button class="primary">Verify & lock certificate</button><p id="message" role="status"></p></form><p>Verified with ClearCBAM by PiStack</p></section>`
     : (info[p] ?? editor(routes[p][2] ?? 0, checkout));
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} | ClearCBAM by PiStack</title><meta name="description" content="${desc}">${mill ? '<meta name="robots" content="noindex">' : '<link rel="canonical" href="https://clearcbam.pistacks.com' + p + '">' + (live ? '<script defer src="/metrics.js?v=2"></script><script defer src="https://ops.pistacks.com/beacon.js" data-app="clearcbam"></script>' : "")}<link rel="icon" href="/favicon.png"><link rel="stylesheet" href="/style.css?v=5"><script defer src="/app.js?v=2026122302"></script></head>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} | ClearCBAM by PiStack</title><meta name="description" content="${desc}">${mill ? '<meta name="robots" content="noindex">' : '<link rel="canonical" href="https://clearcbam.pistacks.com' + p + '">' + (live ? '<script defer src="/metrics.js?v=2"></script><script defer src="https://ops.pistacks.com/beacon.js" data-app="clearcbam"></script>' : "")}<link rel="icon" href="/favicon.png"><link rel="stylesheet" href="/style.css?v=6"><script defer src="/app.js?v=2026122401"></script></head>
 <body data-checkout="${checkout}" data-record="${encodeURIComponent(JSON.stringify(mill || samples))}"><header><nav><a class="brand" href="/"><img src="/logo.png" alt="">ClearCBAM</a><a href="/">Verifier</a><a href="/b2b-customs-api">Broker API</a><a href="/docs">Docs</a><a href="/pricing">Pricing</a><a class="upgrade" href="/pricing">$29 Filing Pack ↗</a></nav></header><main class="${mill || info[p] ? "short" : ""}">${checkoutBanner}<div class="hero"><div><h1>${title}</h1><p>${desc}</p>${guidance}</div><img src="/mill.svg" alt=""></div>
 ${content}${related}<p class="note">${disclaimer}</p></main><footer><b>ClearCBAM by <a href="https://hub.pistacks.com">PiStack</a></b><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/docs">MCP docs</a><span>We keep run inputs and outputs for up to 30 days for accuracy and troubleshooting. Sensitive payment details are scrubbed.</span></footer></body></html>`;
 }

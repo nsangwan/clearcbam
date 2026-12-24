@@ -50,7 +50,7 @@ it.each([true, false])("initializes the declaration after a Wise form (mass pres
     addEventListener() {},
   });
   vi.stubGlobal("window", { addEventListener() {} });
-  vi.stubGlobal("location", { hash: "", pathname: "/" });
+  vi.stubGlobal("location", { hash: "", pathname: "/", search: "" });
   vi.stubGlobal("Node", { TEXT_NODE: 3 });
   vi.stubGlobal("FormData", class {
     constructor(form) {

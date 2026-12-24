@@ -118,7 +118,7 @@ it("captures normalized REST and MCP runs and scrubs inputs and generated files"
   await post("/api/v1/batch-verify", [row]);
   await post("/mcp", mcp(row));
   const calls = spy.mock.calls.filter(([url]) => url === runs);
-  expect(calls).toHaveLength(4);
+  expect(calls).toHaveLength(2);
   expect(
     calls.map(([, init]) => {
       const headers = new Headers(init?.headers);
@@ -143,7 +143,7 @@ it("captures normalized REST and MCP runs and scrubs inputs and generated files"
       });
       return event.route;
     }),
-  ).toEqual(["/api/verify", "/api/export", "/api/v1/batch-verify", "/mcp"]);
+  ).toEqual(["/api/verify", "/api/v1/batch-verify"]);
 });
 it("bounds multibyte payloads and tolerates collector failure", async () => {
   const spy = vi

@@ -3,7 +3,7 @@ export { CbamWorkspaceDO } from "./workspace";
 import registry from "../server.json";
 import * as Sentry from "@sentry/cloudflare";
 import { createHash, randomBytes } from "node:crypto";
-import { type PackBindings, receiptId, findPack, polarWebhook, benefitId, organizationId, licensed } from "./polar";
+import { type PackBindings, receiptId, findPackDetails, polarWebhook, benefitId, organizationId, licensed } from "./polar";
 export { PolarLedger } from "./polar";
 import {
   category,
@@ -118,16 +118,36 @@ const serverCardCors = {
 };
 const checkout = base + "/checkout/pro";
 const packCheckout = base + "/checkout/pack29";
+const passCheckout = base + "/checkout/pass99";
+const passOffer = {
+  plan: "Annual Importer Pass",
+  price: "$99",
+  exports: 12,
+  expiresDays: 365,
+  autoRenew: false,
+  checkoutUrl: passCheckout,
+  deliverables: [
+    "12 EU Registry XML declaration exports (XML, CSV and audit JSON) valid for 12 months. Zero auto-renewal.",
+  ],
+};
 const packOffer = {
   plan: "One-Time CBAM Filing Pack",
   price: "$29",
   autoRenew: false,
   checkoutUrl: packCheckout,
-  deliverables: ["One extra declaration export (XML, CSV and audit JSON). No expiry. No auto-renewal."],
+  deliverables: [
+    "One EU Registry XML declaration export (XML, CSV and audit JSON). No expiry. No auto-renewal.",
+  ],
+  pass: passOffer,
   pro: proUpgrade(checkout),
 };
-const packHint = "$29 One-Time Filing Pack (no auto-renewal): " + packCheckout +
-  ". Export in your browser or retry next month. Pro ($149/mo): " + checkout;
+const packHint =
+  "$29 One-Time Filing Pack (1 XML export, no auto-renewal): " +
+  packCheckout +
+  ". $99 Annual Importer Pass (12 XML exports / 12 months, zero auto-renewal): " +
+  passCheckout +
+  ". Pro ($149/mo unlimited): " +
+  checkout;
 
 // Only a routing hint is shared. Never use this cookie for identity or access.
 const returnCookie = "__Secure-clearcbam_return";
@@ -188,11 +208,17 @@ function buildServerCard() {
     },
     pricing: {
       freeTier:
-        "Free 22-rule EU CBAM emissions verification, CN code lookup, and 2 draft XML exports/month.",
+        "Unlimited 22-rule EU CBAM emissions verification, CN code lookup, and on-screen summary preview. EU Registry XML download starts at $29.",
       pack: packOffer,
+      pass: passOffer,
       proPlan: "ClearCBAM Pro ($149/mo)",
       pricingUrl: base + "/pricing",
       checkoutUrl: packCheckout,
+      checkout: {
+        pack29: packCheckout,
+        pass99: passCheckout,
+        pro: checkout,
+      },
       wiseInvoiceUrl: base + "/pricing",
       wiseInvoiceApi: base + "/api/v1/lead",
       currencies: [...BILLING_CURRENCIES],
@@ -241,8 +267,8 @@ const props = Object.fromEntries(
 );
 const billing = {
   pricingUrl: base + "/pricing",
-  freeTier: { exportsPerMonth: 2, aiAttemptsPerMonth: 2 },
-  checkout: { pack29: packCheckout, pro: checkout },
+  freeTier: { exportsPerMonth: 0, aiAttemptsPerMonth: 2 },
+  checkout: { pack29: packCheckout, pass99: passCheckout, pro: checkout },
   wiseInvoice: {
     url: base + "/pricing",
     api: base + "/api/v1/lead",
@@ -251,20 +277,22 @@ const billing = {
   },
 };
 const recovery = {
-  pack: `Restore the pack with your Polar checkout or order ID at ${billing.pricingUrl} and export in that browser.`,
+  pack: `Restore your $29 pack or $99 pass with your Polar checkout or order ID at ${billing.pricingUrl} and export in that browser.`,
   pro: "Use the Pro license key from your Polar receipt email as Authorization: Bearer <key> on /mcp.",
 };
 const mcpUpgrade = {
   ...packOffer,
   ...billing,
+  pass: passOffer,
   pro: { ...packOffer.pro, autoRenew: true },
   recovery,
 };
 const { pro, freeTier, wiseInvoice } = mcpUpgrade;
 const upgradeDescription = [
   `${packOffer.price} ${packOffer.plan} (browser only). ${packOffer.deliverables[0]} ${packCheckout}`,
+  `${passOffer.price} ${passOffer.plan} (browser only). ${passOffer.deliverables[0]} ${passCheckout}`,
   `${pro.plan} (${pro.price}) includes unlimited quarterly and annual CBAM XML draft exports, 100 AI mill-sheet extraction attempts/month and unlimited single-use supplier portal links. ${checkout}`,
-  `Free includes ${freeTier.exportsPerMonth} declaration exports and ${freeTier.aiAttemptsPerMonth} AI attempts per month, unlimited manual checks and supplier links.`,
+  `Free includes unlimited 22-rule verification, on-screen summary preview, supplier links and ${freeTier.aiAttemptsPerMonth} AI attempts per month. EU Registry XML download requires a paid plan (${freeTier.exportsPerMonth} free exports).`,
   `Request a Wise B2B invoice at ${wiseInvoice.url}?wise=pack29#wise or POST ${wiseInvoice.api}`,
   recovery.pack,
   recovery.pro,
@@ -284,7 +312,7 @@ const tools = [
       openWorldHint: false,
     },
     description:
-      "Run 22 checks and compile draft XML. Each successful non-sample free export uses one monthly slot. Use tonnes, tCO2e, MWh, tCO2e/MWh and EUR. defaultEmissions is the unverified part of precursorEmissions. Pass a flat JSON object (or array of matching rows). Example: " +
+      "Run 22 CBAM checks (unlimited free verification) and compile EU Registry XML. Non-sample XML exports require a $29 pack, $99 annual pass (12 exports/12 mo), or $149/mo Pro. Use tonnes, tCO2e, MWh, tCO2e/MWh and EUR. defaultEmissions is the unverified part of precursorEmissions. Pass a flat JSON object (or array of matching rows). Example: " +
       JSON.stringify(sample),
     inputSchema: {
       type: "object",
@@ -499,8 +527,12 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
   // An IP identifies a free quota bucket, never a paying principal.
   if (report.xml && !sampleOnly && !(await db.reserve(false, true)))
     return result({
-      error: "Monthly export limit reached",
+      error: "EU Registry XML export requires a paid plan",
       status: 402,
+      results: report.results,
+      total: report.total,
+      mass: report.mass,
+      unit: report.unit,
       repairHint: packHint + ". Send your Pro license as Authorization: Bearer <key> to /mcp.",
     }, true);
   captureRun(ctx, req, started, sampleOnly, normalized, report);
@@ -595,18 +627,25 @@ async function route(
   const raw = post ? await req.text() : "";
   if (raw.length > 200000) return fail("Too large", 413);
   if (
-    /^\/(?:api\/)?checkout(?:\/(?:pack29|pro|polar|monthly|pro-monthly))?\/?$/.test(p)
+    /^\/(?:api\/)?checkout(?:\/(?:pack29|pass99|pro|polar|monthly|pro-monthly))?\/?$/.test(p)
   ) {
     if (post) return fail("Use GET", 405);
-    const pack = /\/pack29\/?$/.test(p);
-    const checkoutCookie = "__Host-clearcbam_checkout" + (pack ? "_pack29" : "");
-    const destination = buildWorkspaceCheckoutUrl(env, workspace, pack);
-    if (!pack && !destination)
+    const tier = /\/pass99\/?$/.test(p)
+      ? "pass99"
+      : /\/pack29\/?$/.test(p)
+        ? "pack29"
+        : "pro";
+    const checkoutCookie =
+      "__Host-clearcbam_checkout" + (tier === "pro" ? "" : "_" + tier);
+    const destination = buildWorkspaceCheckoutUrl(env, workspace, tier);
+    if (tier === "pro" && !destination)
       return plain(
         page("/pricing", "", undefined, !!ctx),
         "text/html",
       );
-    const headers = new Headers({ location: destination || "/pricing?wise=pack29#wise" });
+    const headers = new Headers({
+      location: destination || `/pricing?wise=${tier}#wise`,
+    });
     if (destination && liveOrigins.has(url.origin) && req.method === "GET" &&
         req.headers.get("sec-fetch-mode") === "navigate" &&
         req.headers.get("sec-fetch-user") === "?1")
@@ -620,7 +659,12 @@ async function route(
         kind: "funnel",
         stage: "upgrade_click",
         route: p,
-        context: pack ? (destination ? "pack29" : "pack29_wise") : "pro",
+        context:
+          tier === "pro"
+            ? "pro"
+            : destination
+              ? tier
+              : tier + "_wise",
       });
       headers.append(
         "set-cookie",
@@ -721,8 +765,8 @@ async function route(
           "",
           "## Pricing & Upgrade",
           `- ${packHint}`,
-          `- [Single-click Pro checkout](${base}/checkout/pro). Free tier includes 2 XML exports per month. Use POST ${base}/api/v1/entitlement with a Bearer license to check Pro access.`,
-          `- [ClearCBAM Pricing](${base}/pricing): ClearCBAM Pro ($149/mo) for unlimited quarterly/annual CBAM XML exports, 100 AI mill-sheet extractions/month, and unlimited supplier portal links`,
+          `- [Single-click Pro checkout](${base}/checkout/pro). Free tier includes unlimited verification and on-screen preview; EU Registry XML exports start at $29 (one-time) or $99/year (12 exports). Use POST ${base}/api/v1/entitlement with a Bearer license to check Pro access.`,
+          `- [ClearCBAM Pricing](${base}/pricing): $29 One-Time Filing Pack (1 XML export), $99 Annual Importer Pass (12 XML exports / 12 months, zero auto-renewal), or ClearCBAM Pro ($149/mo unlimited)`,
           `- [Wise B2B Invoice](${base}/pricing): Request a Wise Business invoice in ${BILLING_CURRENCIES.join(", ")} (SEPA, Faster Payments, ACH, EFT) via POST ${base}/api/v1/lead or email nitin@pistacks.com`,
         ].join("\n"),
       );
@@ -748,7 +792,14 @@ async function route(
       });
     if (Object.hasOwn(routes, p))
       return plain(
-        page(p, "/checkout/pro", undefined, !!ctx && !url.searchParams.has("checkout"), url.searchParams.get("wise") === "pack29"),
+        page(
+          p,
+          "/checkout/pro",
+          undefined,
+          !!ctx && !url.searchParams.has("checkout"),
+          url.searchParams.get("wise") === "pack29" ||
+            url.searchParams.get("wise") === "pass99",
+        ),
         "text/html",
       );
   }
@@ -762,9 +813,18 @@ async function route(
     }
   if (post && p === "/api/pack") {
     if (!(await db.rateLimit("pack", 30, 60000))) return fail("Try again shortly.", 429);
-    const order = await findPack(env, data.id);
-    if (order) await db.attachPack(order);
-    return json({ available: !!order });
+    const found = await findPackDetails(env, data.id);
+    if (found) await db.attachPack(found.order);
+    return json(
+      found
+        ? {
+            available: true,
+            credits: found.available,
+            plan: found.plan,
+            ...(found.expiresAt != null ? { expiresAt: found.expiresAt } : {}),
+          }
+        : { available: false },
+    );
   }
   if (post && p === "/api/license")
     return (await license(data.key, env, db))
@@ -902,10 +962,23 @@ async function route(
       if (p === "/api/export" && !(await db.reserve()))
         return json(
           {
-            error: "Two free declarations exported this month. Get one more for $29 with no auto-renewal.",
-            upgrade: packOffer, repairHint: packHint,
+            error:
+              "EU Registry XML export requires a paid plan. Verification is free and unlimited. Choose $29 (1 export), $99 (12 exports / 12 months), or $149/mo Pro.",
+            results: report.results,
+            total: report.total,
+            mass: report.mass,
+            unit: report.unit,
+            upgrade: packOffer,
+            pass: passOffer,
+            repairHint: packHint,
             proUpgrade: proUpgrade(checkout),
             checkoutUrl: packCheckout,
+            checkout: {
+              pack29: packCheckout,
+              pass99: passCheckout,
+              pro: checkout,
+            },
+            wiseInvoice,
           },
           402,
         );

@@ -102,11 +102,13 @@ export class CbamWorkspaceDO extends DurableObject<Env> {
       )
       .toArray()) {
       const ledger = this.env.POLAR_LEDGER.getByName(k);
-      if (spend ? await ledger.spendPack() : await ledger.packAvailable()) {
-        if (spend) return 1;
-        available++;
-      } else {
+      if (spend) {
+        if (await ledger.spendPack()) return 1;
         this.sql.exec("DELETE FROM state WHERE k=?", k);
+      } else {
+        const balance = await ledger.packBalance();
+        if (balance.available > 0) available += balance.available;
+        else this.sql.exec("DELETE FROM state WHERE k=?", k);
       }
     }
     return available;
@@ -146,7 +148,7 @@ export class CbamWorkspaceDO extends DurableObject<Env> {
       if (tokens + 8192 > (pro ? 819200 : 16384)) return false;
       this.set("ai" + month, String(tokens + 8192));
     } else {
-      if (!pro && used >= 2) return !licenseOnly && !!(await this.packs(true));
+      if (!pro) return !licenseOnly && !!(await this.packs(true));
       this.set(month, String(used + 1));
     }
     return true;

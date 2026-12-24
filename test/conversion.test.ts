@@ -568,11 +568,21 @@ it("excludes automatic fixtures, preserves demo quota and counts custom and batc
   }
 });
 
-it("returns canonical checkout after two successful custom exports", async () => {
+it("returns canonical checkout on the very first custom export", async () => {
   const origin = "https://cbam.pistacks.com";
   const config = await runWorker("/api/v1/config", {}, {}, origin);
   const checkoutUrl = LIVE_ORIGIN + "/checkout/pro";
-  expect(await config.json()).toMatchObject({ checkoutUrl, checkout: { pro: checkoutUrl } });
+  expect(await config.json()).toMatchObject({
+    checkoutUrl,
+    checkout: {
+      pack29: LIVE_ORIGIN + "/checkout/pack29",
+      pass99: LIVE_ORIGIN + "/checkout/pass99",
+      pro: checkoutUrl,
+    },
+    plans: {
+      pass99: { priceUsd: 99, exports: 12, expiresDays: 365, autoRenew: false },
+    },
+  });
   const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
   try {
     const submit = () => runWorker("/api/export", {
@@ -580,13 +590,21 @@ it("returns canonical checkout after two successful custom exports", async () =>
       headers: { cookie: "cbam=" + "c".repeat(64), "x-cbam-source": "import" },
       body: JSON.stringify({ ...sample, operator: "Custom mill" }),
     }, {}, origin);
-    expect((await submit()).status).toBe(200);
-    expect((await submit()).status).toBe(200);
     const blocked = await submit();
     expect(blocked.status).toBe(402);
-    expect(await blocked.json()).toMatchObject({ checkoutUrl: LIVE_ORIGIN + "/checkout/pack29", proUpgrade: { checkoutUrl } });
+    expect(await blocked.json()).toMatchObject({
+      checkoutUrl: LIVE_ORIGIN + "/checkout/pack29",
+      checkout: {
+        pack29: LIVE_ORIGIN + "/checkout/pack29",
+        pass99: LIVE_ORIGIN + "/checkout/pass99",
+        pro: checkoutUrl,
+      },
+      proUpgrade: { checkoutUrl },
+      total: "180",
+      mass: "100",
+    });
     expect(spy.mock.calls.filter(([, init]) =>
-      JSON.parse(String(init?.body)).stage === "own_data_success")).toHaveLength(2);
+      JSON.parse(String(init?.body)).stage === "own_data_success")).toHaveLength(0);
   } finally {
     spy.mockRestore();
   }
@@ -621,15 +639,37 @@ it("limits stateless REST exports without granting paid access by IP", async () 
     headers: { "cf-connecting-ip": ip },
     body: JSON.stringify({ ...sample, operator: "Another mill" }),
   });
-  for (let i = 0; i < 2; i++) {
-    const response = await submit();
-    expect(response.status).toBe(200);
-    expect(response.headers.has("set-cookie")).toBe(false);
-  }
   const locked = await submit();
   expect(locked.status).toBe(402);
+  expect(locked.headers.has("set-cookie")).toBe(false);
   expect(await locked.json()).not.toHaveProperty("xml");
-  expect((await submit("192.0.2.226")).status).toBe(200);
+  expect((await submit("192.0.2.226")).status).toBe(402);
+});
+
+it("offers Wise without a pass99 binding and redirects configured pass99 checkout to Polar", async () => {
+  const fallback = await runWorker("/checkout/pass99");
+  expect(fallback.status).toBe(307);
+  expect(fallback.headers.get("location")).toBe("/pricing?wise=pass99#wise");
+  expect(await (await runWorker("/pricing?wise=pass99")).text()).toContain('id="wise" open');
+  const canceled = await (await runWorker("/pricing?checkout=canceled")).text();
+  expect(canceled).toContain('id="checkout-canceled-banner"');
+  expect(canceled).toContain("data-cancel-reason=");
+  const start = await runWorker("/checkout/pass99", {}, {
+    POLAR_PASS99_URL: "https://buy.polar.sh/test-pass99",
+    POLAR_PASS99_PRODUCT_ID: "test-pass99",
+    POLAR_PACK29_URL: "https://buy.polar.sh/test-pack",
+    POLAR_PACK29_PRODUCT_ID: "test-pack",
+  });
+  expect(start.status).toBe(307);
+  expect(start.headers.get("location")).toMatch(/^https:\/\/buy\.polar\.sh\/test-pass99\?reference_id=[a-f0-9]{64}$/);
+  // Reject cross-product collision with pack29
+  const collided = await runWorker("/checkout/pass99", {}, {
+    POLAR_PASS99_URL: "https://buy.polar.sh/test-pack",
+    POLAR_PASS99_PRODUCT_ID: "test-pass99",
+    POLAR_PACK29_URL: "https://buy.polar.sh/test-pack",
+    POLAR_PACK29_PRODUCT_ID: "test-pack",
+  });
+  expect(collided.headers.get("location")).toBe("/pricing?wise=pass99#wise");
 });
 
 it("offers Wise without a pack binding and sends configured checkout to Polar", async () => {

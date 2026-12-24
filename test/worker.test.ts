@@ -181,10 +181,12 @@ it("prevents duplicate certificate writes", async () => {
 });
 it("limits exports and AI", async () => {
   const db = env.CBAM_DO.getByName("quota");
-  for (const ai of [true, false])
-    expect(
-      await Promise.all([db.reserve(ai), db.reserve(ai), db.reserve(ai)]),
-    ).toEqual([true, true, false]);
+  expect(
+    await Promise.all([db.reserve(true), db.reserve(true), db.reserve(true)]),
+  ).toEqual([true, true, false]);
+  expect(
+    await Promise.all([db.reserve(false), db.reserve(false), db.reserve(false)]),
+  ).toEqual([false, false, false]);
 });
 const proProduct = "84887905-9d86-48a0-b220-ac946a31dc88";
 async function sendPolar(
@@ -210,7 +212,12 @@ async function sendPolar(
           : "invalid",
       },
     }),
-    Object.assign({}, env, { SENTRY_DSN: "", POLAR_PACK29_PRODUCT_ID: "test-pack", POLAR_WEBHOOK_SECRET: key }),
+    Object.assign({}, env, {
+      SENTRY_DSN: "",
+      POLAR_PACK29_PRODUCT_ID: "test-pack",
+      POLAR_PASS99_PRODUCT_ID: "test-pass99",
+      POLAR_WEBHOOK_SECRET: key,
+    }),
     ctx,
   );
   await waitOnExecutionContext(ctx);
@@ -455,7 +462,7 @@ it("offers the same Pro deliverables in the report and failed MCP result", async
   expect(proUpgrade).toMatchObject({ plan: "ClearCBAM Pro", price: "$149/mo" });
   expect(proUpgrade.checkoutUrl).toBe(primary + "/checkout/pro");
   expect(proUpgrade.deliverables).toEqual([
-    expect.stringContaining("2/month"),
+    expect.stringContaining("verification only"),
     expect.stringContaining("100 AI"),
     expect.stringContaining("/supplier/:token"),
     expect.stringContaining("https://clearcbam.pistacks.com/mcp"),
@@ -921,8 +928,9 @@ it("keeps discovery, malformed input and synthetic calls out of live telemetry",
     };
     const upgrade = {
       price: "$29", autoRenew: false,
+      pass: { price: "$99", exports: 12, expiresDays: 365, autoRenew: false },
       pro: {price: "$149/mo"},
-      freeTier: { exportsPerMonth: 2 },
+      freeTier: { exportsPerMonth: 0 },
       checkoutUrl: primary + "/checkout/pack29",
       wiseInvoice: { api: primary + "/api/v1/lead" },
     };
@@ -935,21 +943,26 @@ it("keeps discovery, malformed input and synthetic calls out of live telemetry",
       expect(tool._meta.upgrade).toEqual(offer);
       for (const text of [
         "$29 One-Time CBAM Filing Pack",
-        "One extra declaration export (XML, CSV and audit JSON)",
+        "One EU Registry XML declaration export (XML, CSV and audit JSON)",
         "No expiry. No auto-renewal.",
         primary + "/checkout/pack29",
+        "$99 Annual Importer Pass",
+        "12 EU Registry XML declaration exports",
+        "Zero auto-renewal.",
+        primary + "/checkout/pass99",
         "ClearCBAM Pro ($149/mo)",
         "unlimited quarterly and annual CBAM XML draft exports",
         "100 AI mill-sheet extraction attempts/month",
         "unlimited single-use supplier portal links",
         primary + "/checkout/pro",
-        "2 declaration exports and 2 AI attempts per month",
+        "0 free exports",
         "Wise B2B invoice",
         primary + "/api/v1/lead",
         "Polar checkout or order ID",
         "Authorization: Bearer <key>",
       ]) expect(tool.description).toContain(text);
-      expect(tool.description.indexOf("$29")).toBeLessThan(tool.description.indexOf("$149"));
+      expect(tool.description.indexOf("$29")).toBeLessThan(tool.description.indexOf("$99"));
+      expect(tool.description.indexOf("$99")).toBeLessThan(tool.description.indexOf("$149"));
     }
     for (const args of [
       null,
@@ -994,28 +1007,23 @@ it("keeps discovery, malformed input and synthetic calls out of live telemetry",
       (await send("tools/call", { cn: "76042100" })).result._meta,
     ).toMatchObject({ upgrade, repairHint: expect.any(String) });
     expect(mock).toHaveBeenCalledTimes(1);
-    const custom = await send(
-      "tools/call",
-      { ...sample, operator: "Custom mill" },
-      "verify_and_compile_cbam_declaration",
-    );
-    expect(custom.result.isError).toBe(false);
-    expect(mock.mock.calls
-      .filter(([url]) => url === "https://ops.pistacks.com/v1/ingest")
-      .map(([, init]) => JSON.parse(String(init?.body)).stage))
-      .toEqual(["mcp_call", "real_run", "mcp_call", "own_data_success"]);
-    const compile = () => send("tools/call", { ...sample, operator: "Custom mill" },
-      "verify_and_compile_cbam_declaration");
-    expect((await compile()).result.isError).toBe(false);
-    mock.mockClear();
-    const locked = (await compile()).result;
+    const locked = (
+      await send(
+        "tools/call",
+        { ...sample, operator: "Custom mill" },
+        "verify_and_compile_cbam_declaration",
+      )
+    ).result;
     expect(locked.isError).toBe(true);
     expect(locked._meta).toMatchObject({ upgrade, repairHint: expect.stringContaining("Bearer") });
     const payload = JSON.parse(locked.content[0].text);
     expect(payload.status).toBe(402);
+    expect(payload.results).toHaveLength(1);
     expect(payload).not.toHaveProperty("xml");
-    expect(mock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).stage))
-      .toEqual(["real_run"]);
+    expect(mock.mock.calls
+      .filter(([url]) => url === "https://ops.pistacks.com/v1/ingest")
+      .map(([, init]) => JSON.parse(String(init?.body)).stage))
+      .toEqual(["mcp_call", "real_run"]);
   } finally {
     mock.mockRestore();
   }
@@ -1152,8 +1160,6 @@ it.each([
 it("does not share a projected subscription with anonymous MCP clients", async () => {
   const db = env.CBAM_DO.getByName("network-quota");
   await db.polarBilling("sub", 1, Date.now() * 1000, Date.now() + 60000, true);
-  expect(await db.reserve(false, true)).toBe(true);
-  expect(await db.reserve(false, true)).toBe(true);
   expect(await db.reserve(false, true)).toBe(false);
   expect(await db.reserve()).toBe(true);
 });
@@ -1231,8 +1237,6 @@ it("spends one pack atomically across hosts, with terminal refunds and no Pro pr
     (await clients[i]("pack", { id: receipt })).json<any>();
   const submit = (i: number) => clients[i]("export", { ...sample, operator: "Filing mill" });
   for (const i of [0, 1]) {
-    expect((await submit(i)).status).toBe(200);
-    expect((await submit(i)).status).toBe(200);
     expect((await submit(i)).status).toBe(402);
   }
   await deliver("order.created");
@@ -1242,8 +1246,8 @@ it("spends one pack atomically across hosts, with terminal refunds and no Pro pr
   expect(await recover(id)).toEqual({ available: false });
   expect((await deliver("order.paid")).status).toBe(200);
   await deliver("order.created");
-  expect(await recover(checkout_id)).toEqual({ available: true });
-  expect(await recover(id, 1)).toEqual({ available: true });
+  expect(await recover(checkout_id)).toEqual({ available: true, credits: 1, plan: "pack29" });
+  expect(await recover(id, 1)).toEqual({ available: true, credits: 1, plan: "pack29" });
   const results = await Promise.all([submit(0), submit(1)]);
   expect(results.map(r => r.status).sort()).toEqual([200, 402]);
   await deliver("order.paid");
@@ -1251,11 +1255,92 @@ it("spends one pack atomically across hosts, with terminal refunds and no Pro pr
   expect((await submit(0)).status).toBe(402);
   const second = { id: crypto.randomUUID(), checkout_id: crypto.randomUUID() };
   await deliver("order.paid", second);
-  expect(await recover(second.id)).toEqual({ available: true });
+  expect(await recover(second.id)).toEqual({ available: true, credits: 1, plan: "pack29" });
   await deliver("order.refunded", { ...second, status: "partially_refunded" });
-  expect(await recover(second.id)).toEqual({ available: true });
+  expect(await recover(second.id)).toEqual({ available: true, credits: 1, plan: "pack29" });
   await deliver("order.refunded", second);
   await deliver("order.paid", second);
   expect((await submit(0)).status).toBe(402);
   expect(await recover(second.checkout_id)).toEqual({ available: false });
+});
+
+it("grants 12 expiring credits for $99 Annual Importer Pass idempotently with refund & expiry enforcement", async () => {
+  const key = btoa(crypto.randomUUID());
+  const signer = new Webhook(key, { format: "raw" });
+  const id = crypto.randomUUID();
+  const checkout_id = crypto.randomUUID();
+  const deliver = (type: string, extra = {}) =>
+    sendPolar(key, signer, {
+      type,
+      timestamp: new Date().toISOString(),
+      data: { id, checkout_id, product_id: "test-pass99", ...extra },
+    });
+  const cookie = "cbam=" + crypto.randomUUID().replaceAll("-", "").repeat(2);
+  const callApi = (path: string, data: object) =>
+    exports.default.fetch(
+      "https://clearcbam.pistacks.com/api/" + path + "?internal=1",
+      { method: "POST", body: JSON.stringify(data), headers: { cookie } },
+    );
+  const submit = () => callApi("export", { ...sample, operator: "Annual mill" });
+  // Unpaid order.created must NOT grant credits
+  expect((await deliver("order.created", { paid: false, status: "pending" })).status).toBe(200);
+  expect(await (await callApi("pack", { id })).json<any>()).toEqual({ available: false });
+  // Paid order.created grants 12 credits expiring in ~365 days
+  expect((await deliver("order.created", { paid: true, status: "paid" })).status).toBe(200);
+  const recovered = await (await callApi("pack", { id: checkout_id })).json<any>();
+  expect(recovered).toMatchObject({ available: true, credits: 12, plan: "pass99" });
+  expect(recovered.expiresAt).toBeGreaterThan(Date.now() + 360 * 86400 * 1000);
+  // Spend 2 credits
+  expect((await submit()).status).toBe(200);
+  expect((await submit()).status).toBe(200);
+  // Duplicate order.paid & order.created replay must NOT reset remaining credits
+  expect((await deliver("order.paid", { paid: true, status: "paid" })).status).toBe(200);
+  expect((await deliver("order.created", { paid: true, status: "paid" })).status).toBe(200);
+  expect(await (await callApi("pack", { id })).json<any>()).toMatchObject({
+    available: true,
+    credits: 10,
+  });
+  // Spend remaining 10 credits; 13th must 402
+  for (let i = 0; i < 10; i++) expect((await submit()).status).toBe(200);
+  expect((await submit()).status).toBe(402);
+  // Second pass: partial refund preserves, full refund revokes
+  const second = { id: crypto.randomUUID(), checkout_id: crypto.randomUUID() };
+  expect((await deliver("order.created", { ...second, paid: true, status: "paid" })).status).toBe(200);
+  await deliver("order.refunded", { ...second, status: "partially_refunded" });
+  expect(await (await callApi("pack", { id: second.id })).json<any>()).toMatchObject({
+    available: true,
+    credits: 12,
+  });
+  await deliver("order.refunded", second);
+  expect(await (await callApi("pack", { id: second.checkout_id })).json<any>()).toEqual({
+    available: false,
+  });
+  expect((await submit()).status).toBe(402);
+  // Expiry enforcement via PolarLedger TTL
+  const expiredLedger = env.POLAR_LEDGER.getByName("pack:" + crypto.randomUUID());
+  await expiredLedger.updatePack("paid", 12, 1);
+  await new Promise((r) => setTimeout(r, 15));
+  expect(await expiredLedger.packBalance()).toEqual({ available: 0 });
+  expect(await expiredLedger.spendPack()).toBe(false);
+});
+
+it("contains no banned marketing jargon on public pages or MCP tools", async () => {
+  const banned = [
+    /\bworkbench\b/i,
+    /\bdeterministic\b/i,
+    /\bnon-summing\b/i,
+    /\bSocrata\b/i,
+    /\bstrictly unbundled\b/i,
+    /\bevidence graph\b/i,
+    /\bdiscrepancy sheet\b/i,
+    /\bco-pilot\b/i,
+  ];
+  for (const path of ["/", "/pricing", "/b2b-customs-api", "/docs"]) {
+    const html = await (await get(path)).text();
+    for (const pattern of banned) expect(html, `${path} matched ${pattern}`).not.toMatch(pattern);
+  }
+  const listing = await (
+    await post("/mcp", { jsonrpc: "2.0", id: 1, method: "tools/list" })
+  ).text();
+  for (const pattern of banned) expect(listing, `mcp matched ${pattern}`).not.toMatch(pattern);
 });

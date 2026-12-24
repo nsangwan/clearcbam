@@ -22,8 +22,13 @@ async function restorePack(id, output, attempts = 1) {
   try {
     for (let i = 0; i < attempts; i++) {
       if (i) await new Promise(resolve => setTimeout(resolve, 2000));
-      if ((await api("/api/pack", { id })).available) {
-        output.textContent = "Filing pack ready. Return to your declaration to export.";
+      const res = await api("/api/pack", { id });
+      if (res.available) {
+        const count = res.credits || 1;
+        output.textContent =
+          count > 1
+            ? count + " XML export credits ready. Return to your declaration to export."
+            : "Filing pack ready. Return to your declaration to export.";
         window.dispatchEvent(new Event("pack-ready"));
         return;
       }
@@ -51,6 +56,44 @@ if (checkoutBanner) {
   }
   const dismiss = $("#checkout-success-dismiss");
   if (dismiss) dismiss.onclick = () => (checkoutBanner.hidden = true);
+}
+const cancelBanner = $("#checkout-canceled-banner");
+if (cancelBanner) {
+  if (new URLSearchParams(location.search).get("checkout") === "canceled") {
+    cancelBanner.hidden = false;
+  }
+  const dismissCancel = $("#checkout-canceled-dismiss");
+  if (dismissCancel) dismissCancel.onclick = () => (cancelBanner.hidden = true);
+  const cancelForm = $("#cancel-feedback-form");
+  const cancelStatus = $("#cancel-feedback-status");
+  if (cancelForm && typeof cancelForm.querySelector === "function") {
+    const noteInput = cancelForm.querySelector('input[name="note"]');
+    cancelBanner.querySelectorAll?.("[data-cancel-reason]").forEach((btn) => {
+      btn.onclick = () => {
+        cancelBanner.querySelectorAll("[data-cancel-reason]").forEach((b) => b.classList.remove("selected"));
+        btn.classList.add("selected");
+        if (noteInput) {
+          noteInput.value = btn.dataset.cancelReason;
+          noteInput.focus();
+        }
+      };
+    });
+    cancelForm.onsubmit = async (event) => {
+      event.preventDefault();
+      const submit = cancelForm.querySelector("button[type='submit']");
+      submit.disabled = true;
+      cancelStatus.textContent = "Sending…";
+      try {
+        await api("/api/price-feedback", Object.fromEntries(new FormData(cancelForm)));
+        cancelForm.hidden = true;
+        cancelForm.reset();
+        cancelStatus.textContent = "Thanks — Nitin will follow up directly.";
+      } catch {
+        cancelStatus.textContent = "Couldn’t send feedback. Check your email address and try again.";
+        submit.disabled = false;
+      }
+    };
+  }
 }
 let conversionConfigLoaded = false;
 function hydrateConversionConfig() {
@@ -299,7 +342,7 @@ function batchEditor() {
           rows.length +
           " shipments checked · " +
           total +
-          " tCO₂e. Get one extra export for $29 or choose Pro for unlimited exports.";
+          " tCO₂e. Export EU Registry XML for $29 (once), $99/yr (12 exports), or Pro for unlimited.";
       report.hidden = false;
     } catch (error) {
       status.textContent = error.message;
@@ -373,7 +416,7 @@ function editor() {
         $("#ownData").hidden = !demo;
         download.classList.toggle("primary", !demo);
         download.textContent = demo ? "Compile sample XML ↓" : "Compile XML ↓";
-        $("#proContext").textContent = "Get one extra export for $29 or choose Pro for unlimited exports.";
+        $("#proContext").textContent = "Export EU Registry XML for $29 (once), $99/yr (12 exports), or Pro for unlimited.";
         const errors = data.results.flatMap((r, i) =>
           r.errors.map(
             (e) =>
@@ -437,7 +480,7 @@ function editor() {
           $("#proContext").textContent =
             "22/22 checks passed · " +
             fmt(data.total) +
-            " tCO₂e verified. Get one extra export for $29 or choose Pro for unlimited exports.";
+            " tCO₂e verified. Export EU Registry XML for $29 (once), $99/yr (12 exports), or Pro for unlimited.";
         download.disabled = false;
       } catch (e) {
         if (id === revision) {
@@ -522,9 +565,10 @@ function editor() {
     if (pro) $("#pro").hidden = true;
     $("#batchPro").hidden = pro;
     $("#quota").textContent = w.pro
-      ? "Pro · Unlimited exports"
-      : Math.max(0, 2 - w.used) + " of 2 free exports left this month" +
-        (w.packs ? " · Filing packs available: " + w.packs : "");
+      ? "Pro · Unlimited XML exports"
+      : w.packs
+        ? w.packs + " XML export credit" + (w.packs === 1 ? "" : "s") + " available"
+        : "Free verification unlimited · XML export starts at $29 (or $99/yr)";
     $("#certs").replaceChildren();
     w.certificates.forEach(
       (r) =>
@@ -572,7 +616,7 @@ function editor() {
       }
       if ($("#proContext"))
         $("#proContext").textContent =
-          "XML, CSV and audit JSON compiled. Add an export for $29 or choose Pro for unlimited exports.";
+          "XML, CSV and audit JSON compiled. Need more exports? $29 once, $99/yr (12 exports), or Pro for unlimited.";
       refreshQuota();
     } catch (e) {
       if (id === revision) {
