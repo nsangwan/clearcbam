@@ -7,7 +7,7 @@ export const routes: Record<string, [string, string, number?]> = {
   ],
   "/": [
     "CBAM emissions verifier",
-    "EU importers can spot missing mill data and mismatched emissions before filing.",
+    "Catch missing mill installation actuals, SEE drift, and >20% unverified precursor defaults under Regulation (EU) 2023/956 before your EU CBAM declaration rejects.",
   ],
   "/cn-7318-fasteners-cbam-calculator": [
     "CN 7318 fasteners CBAM calculator",
@@ -168,6 +168,21 @@ ${wiseInvoicePanel(batch ? "batch" : "single")}`;
 <div id="pro" hidden>${offer(false)}</div></section>
 <section id="supplier"><h2>Supplier portal</h2><p>Request production data directly from this mill. No supplier account required.</p><button id="invite">Generate supplier link <span>↗</span></button><div id="link"></div><div id="certs"></div></section></aside></div></div>`;
 }
+const specimenCard = `<aside class="specimen" aria-label="EU CBAM Definitive-Phase Mill Emissions Specimen">
+<div class="specimen-bar"><span class="specimen-code">CUSTOMS DOSSIER · REG. (EU) 2023/956</span><span class="specimen-stamp">CBAM-18 FLAGGED</span></div>
+<div class="specimen-body">
+<div class="spec-meta-row"><span>EORI <code>NL123456789</code> · <code>2026-Q4</code></span><span>CN <code>73181588</code> · Origin <code>IN</code></span></div>
+<div class="spec-item spec-ok">
+<div class="spec-head"><span class="spec-title">Deccan Fasteners · IN-PN-042 (100 t)</span><span class="spec-tag tag-brass">1.800 tCO₂e/t SEE</span></div>
+<p>120 t direct + 20 t electricity (40 MWh × 0.5) + 40 t precursor = <strong>180 tCO₂e</strong> embedded.</p>
+</div>
+<div class="spec-item spec-defect">
+<div class="spec-head"><span class="spec-title">Unverified Precursor Defaults</span><span class="spec-tag tag-crimson">CBAM-DEF-20PCT</span></div>
+<p><del>40 tCO₂e default estimate (22.2%)</del> exceeds the <strong>20% cap (36 tCO₂e max)</strong> — requires locked EN 10204 / mill actuals before filing.</p>
+</div>
+</div>
+<div class="specimen-foot"><span>22 Annex I Rules</span><span>Single-Use <code>/supplier/:token</code> Lock</span></div>
+</aside>`;
 const disclaimer =
   'The 20% estimate flag is a ClearCBAM review policy for 2026–27. XML follows the ClearCBAM draft format. Confirm applicable reporting rules, product exclusions and filing requirements with the <a href="https://taxation-customs.ec.europa.eu/carbon-border-adjustment-mechanism/cbam-legislation-and-guidance_en">European Commission</a>.';
 export function page(
@@ -199,17 +214,20 @@ export function page(
 <section><h2>Free</h2><h3>$0</h3><p>Unlimited 22-rule verification, diagnostics, CN code lookup, on-screen summary preview, supplier links and 2 AI attempts/month. Downloadable EU Registry XML requires a paid plan.</p><a class="button" href="/">Open verifier</a></section></div>
 <section><h2>Restore a Filing Pack or Annual Pass</h2><p>Already paid for a $29 pack or $99 annual pass? Enter your Polar checkout or order ID to unlock your credits in this browser.</p><label>Polar checkout or order ID<input type="password" id="receipt" autocomplete="off"></label><button id="recover">Restore credits</button><p role="status" id="restored"></p></section>
 <section>${wiseInvoicePanel("pricing", wiseOpen)}</section>`,
-    "/docs": `<article><h2>Import a declaration</h2><p>Start with a sample or <a href="/template.csv">download the CSV template</a>. Use the same keys for JSON or one key: value per line. Group up to 100 records by EORI, reporting period and quantity unit. Choose Import data to open a file or paste text. Review extracted fields before exporting.</p><h2>Check the calculation</h2><p>Add direct tCO₂e, electricity MWh × grid factor and precursor tCO₂e. Divide by net tonnes (MWh for electricity). Reported SEE may differ by up to 0.001. Fuel is contextual. Supply direct emissions separately. Defaults are a subset of precursor emissions. Enter net carbon paid in EUR and reference supporting proof. No deduction is calculated.</p><p>This gross calculation includes indirect emissions even where only direct emissions count for surrender. EORI checks cover format, not registration. CN codes use the Commission’s February 2026 benchmark workbook plus electricity. Check product-specific exclusions separately.</p><h2>Collect mill data</h2><p>Generate a single-use link valid for seven days. Share it privately with the operator. Refresh this browser to load submitted records from Supplier portal. Anyone with the link can submit.</p><h2>Connect an MCP client</h2><p>Use Streamable HTTP at <code>https://clearcbam.pistacks.com/mcp</code>. Call <code>lookup_cbam_cn_code_rules</code> with cn or <code>verify_and_compile_cbam_declaration</code> with a template row. Anonymous MCP exports share an IP quota. For Pro, send the Polar license as a Bearer token.</p></article>`,
+    "/docs": `<article><h2>Import a declaration</h2><p>Start with a sample or <a href="/template.csv">download the CSV template</a>. Use the same keys for JSON or one key: value per line. Group up to 100 records by EORI, reporting period and quantity unit. Choose Import data to open a file or paste text. Review extracted fields before exporting.</p><h2>Check the calculation</h2><p>Add direct tCO₂e, electricity MWh × grid factor and precursor tCO₂e. Divide by net tonnes (MWh for electricity). Reported SEE may differ by up to 0.001. Fuel is contextual. Supply direct emissions separately. Defaults are a subset of precursor emissions. Enter net carbon paid in EUR and reference supporting proof. No deduction is calculated.</p><p>This gross calculation includes indirect emissions even where only direct emissions count for surrender. EORI checks cover format, not registration. CN codes use the Commission’s February 2026 benchmark workbook plus electricity. Check product-specific exclusions separately.</p><h2>Collect mill data</h2><p>Generate a single-use link valid for seven days. Share it privately with the operator. Refresh this browser to load submitted records from Supplier portal. Anyone with the link can submit.</p><h2>Connect an MCP client</h2><p>Connect your MCP client to <code>https://clearcbam.pistacks.com/mcp</code>. Call <code>lookup_cbam_cn_code_rules</code> with cn or <code>verify_and_compile_cbam_declaration</code> with a template row. Anonymous MCP exports share an IP quota. For Pro, send the Polar license as a Bearer token.</p></article>`,
     "/privacy":
       '<article><h2>Workspace data</h2><p>A browser cookie controls your workspace. Clearing it loses access. Verification sends records to Cloudflare Workers. Optional AI sends text to Workers AI. We store supplier invitations, certificates, usage and subscription status in Cloudflare SQLite Durable Objects. Expired unused links are cleared on subsequent invitations. Locked records persist until deletion is requested.</p><p>Polar processes checkout and validates license keys. We do not store the raw key. Sentry receives diagnostics and PiStack counts page views, tool runs, failed rule IDs and messages, upgrade clicks and subscription activations. These counts exclude mill records and workspace references. Separately, PiStack retains real declaration inputs and results for up to 30 days to check accuracy and troubleshoot issues. If you send price feedback, we share your email and note with PiStack for follow-up. Avoid personal data and use references for evidence. For deletion requests contact the <a href="https://github.com/nsangwan">maintainer</a> privately.</p></article>',
     "/terms":
       "<article><h2>Review before filing</h2><p>Use only records you are authorized to process. You remain responsible for evidence, classification, accredited verification and registry submission. We provide arithmetic checks and draft files without a guarantee of acceptance. Pro renews monthly at $149 through Polar until canceled. Manage cancellation in the Polar customer portal.</p></article>",
   };
   const diagnostic = !mill && !info[p];
+  const heroHeading =
+    p === "/"
+      ? "Catch >20% unverified mill defaults before your EU CBAM filing rejects."
+      : title;
   const guidance = diagnostic
     ? `
-    <p>Upload a file or paste mill records to run all 22 checks and preview totals for free. EU Registry XML export starts at $29 (one-time) or $99/year (12 exports).</p>
-    <p class="checks">22 EU CBAM definitive-phase rules check CN codes, specific embedded emissions (SEE), EORI format and our 20% cap on unverified defaults.</p>
+    <p class="checks">Upload a shipment CSV, EN 10204 mill certificate, or JSON record to run all 22 definitive-phase checks free — including Annex I 8-digit CN codes, specific embedded emissions (SEE), EORI format, and the 20% precursor default cap. EU Registry XML export starts at $29 once or $99/year (12 exports).</p>
     ${p === "/india-steel-cbam-emissions-template" ? '<a href="/template.csv">Download the steel mill CSV template ↓</a>' : ""}`
     : "";
   const related = diagnostic
@@ -224,7 +242,7 @@ export function page(
   const content = mill
     ? `<section><h2 id="mill"></h2><form>${emissions}<button class="primary">Verify & lock certificate</button><p id="message" role="status"></p></form><p>Verified with ClearCBAM by PiStack</p></section>`
     : (info[p] ?? editor(routes[p][2] ?? 0, checkout));
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} | ClearCBAM by PiStack</title><meta name="description" content="${desc}">${mill ? '<meta name="robots" content="noindex">' : '<link rel="canonical" href="https://clearcbam.pistacks.com' + p + '">' + (live ? '<script defer src="/metrics.js?v=2"></script><script defer src="https://ops.pistacks.com/beacon.js" data-app="clearcbam"></script>' : "")}<link rel="icon" href="/favicon.png"><link rel="stylesheet" href="/style.css?v=7"><script defer src="/app.js?v=2026122401"></script></head>
-<body data-checkout="${checkout}" data-record="${encodeURIComponent(JSON.stringify(mill || samples))}"><header><nav><a class="brand" href="/"><img src="/logo.png" alt="">ClearCBAM</a><a href="/">Verifier</a><a href="/b2b-customs-api">Broker API</a><a href="/docs">Docs</a><a href="/pricing">Pricing</a><a class="upgrade" href="/pricing">$29 Filing Pack ↗</a></nav></header><main class="${mill || info[p] ? "short" : ""}">${checkoutBanner}<div class="hero"><div><h1>${title}</h1><p>${desc}</p>${guidance}</div><img src="/mill.svg" alt=""></div>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} | ClearCBAM by PiStack</title><meta name="description" content="${desc}">${mill ? '<meta name="robots" content="noindex">' : '<link rel="canonical" href="https://clearcbam.pistacks.com' + p + '">' + (live ? '<script defer src="/metrics.js?v=2"></script><script defer src="https://ops.pistacks.com/beacon.js" data-app="clearcbam"></script>' : "")}<link rel="icon" href="/favicon.png"><link rel="stylesheet" href="/style.css?v=8"><script defer src="/app.js?v=2026122401"></script></head>
+<body data-checkout="${checkout}" data-record="${encodeURIComponent(JSON.stringify(mill || samples))}"><header class="site-header"><nav><a class="brand" href="/"><img src="/logo.png" alt=""><span class="brand-copy"><span class="brand-name">ClearCBAM</span><span class="brand-sub">Reg. (EU) 2023/956 · Customs Dossier</span></span></a><a href="/">Verifier</a><a href="/b2b-customs-api">Broker API</a><a href="/docs">Docs</a><a href="/pricing">Pricing</a><a class="upgrade" href="/pricing">$29 Filing Pack ↗</a></nav></header><main class="${mill || info[p] ? "short" : ""}">${checkoutBanner}<div class="hero${diagnostic ? " hero-dossier" : ""}"><div><p class="eyebrow">${title} · EU Annex I Definitive Phase</p><h1>${heroHeading}</h1><p>${desc}</p>${guidance}</div>${diagnostic ? specimenCard : ""}</div>
 ${content}${related}<p class="note">${disclaimer}</p></main><footer><b>ClearCBAM by <a href="https://hub.pistacks.com">PiStack</a></b><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/docs">MCP docs</a><span>We keep run inputs and outputs for up to 30 days for accuracy and troubleshooting. Sensitive payment details are scrubbed.</span></footer></body></html>`;
 }
