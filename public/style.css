@@ -776,3 +776,11 @@ footer span {
   border-top: 1px solid var(--line);
   margin: 20px 0;
 }
+.declaration-more {
+  cursor: pointer;
+  font-weight: 600;
+  margin-block: 0.65rem;
+}
+details:not([open]) > :not(summary) {
+  display: none;
+}

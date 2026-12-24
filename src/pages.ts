@@ -98,7 +98,7 @@ export function proUpgrade(checkoutUrl: string) {
       "Unlimited quarterly and annual CBAM XML draft exports (free tier: verification only)",
       "100 AI mill-sheet extraction attempts/month from supplier PDF text, CSVs and emails",
       "Unlimited single-use Supplier Portal links (/supplier/:token) with locked mill certificates",
-      "Hosted Streamable HTTP MCP at https://clearcbam.pistacks.com/mcp",
+      "API access for automated ERP and customs workflows (see Docs)",
     ],
   };
 }
@@ -109,9 +109,9 @@ const priceFeedback = (plan: "pro" | "pack29" | "pass99") => `<details class="pr
 <label>What would you pay / quick note?<input name="note" maxlength="500" placeholder="Optional"></label>
 <button type="submit">Send feedback</button>
 </form><p role="status"></p></details>`;
-const packLink = `<a class="primary button" data-upgrade-tier="pack29" href="/checkout/pack29" target="_blank" rel="noopener">Get the $29 Filing Pack ↗</a>${priceFeedback("pack29")}`;
+const packLink = `<a class="primary button" data-upgrade-tier="pack29" href="/checkout/pack29" target="_blank" rel="noopener">Get the $29 Filing Pack ↗</a>`;
 const packCopy = "One EU Registry XML declaration export with CSV and audit JSON. No expiry. No auto-renewal.";
-const passLink = `<a class="primary button" data-upgrade-tier="pass99" href="/checkout/pass99" target="_blank" rel="noopener">Get the $99 Annual Pass ↗</a>${priceFeedback("pass99")}`;
+const passLink = `<a class="primary button" data-upgrade-tier="pass99" href="/checkout/pass99" target="_blank" rel="noopener">Get the $99 Annual Pass ↗</a>`;
 const passCopy = "12 EU Registry XML declaration exports over 12 months with CSV and audit JSON. Zero auto-renewal.";
 function wiseInvoicePanel(contextId: string, open = false) {
   const currencyOptions = BILLING_CURRENCIES.map(
@@ -139,7 +139,7 @@ function editor(start: number, checkout: string) {
 <p>${passCopy}</p>${passLink}
 <h3>${pro.plan} · ${pro.price}</h3>
 <p id="${batch ? "batchProContext" : "proContext"}">Prepare batch CSV declarations, collect mill data through supplier portals and get unlimited EU CBAM XML exports.</p>
-<a class="button" ${batch ? 'data-ops-upgrade="batch-verify" ' : ""}data-upgrade-tier="pro" data-checkout-link="pro" data-upgrade-cta="post_run_pro" href="${checkout}">Subscribe to Pro ↗</a>${priceFeedback("pro")}
+<a class="button" ${batch ? 'data-ops-upgrade="batch-verify" ' : ""}data-upgrade-tier="pro" data-checkout-link="pro" data-upgrade-cta="post_run_pro" href="${checkout}">Subscribe to Pro ↗</a>${batch ? "" : priceFeedback("pro")}
 <details><summary>All Pro features</summary><ul>${pro.deliverables.map((item) => `<li>${item}</li>`).join("")}</ul></details>
 ${wiseInvoicePanel(batch ? "batch" : "single")}`;
   const labels = [
@@ -162,7 +162,7 @@ ${wiseInvoicePanel(batch ? "batch" : "single")}`;
 <div id="singlePanel"><div class="samples" data-start="${start}"><button id="upload" aria-controls="import" aria-expanded="false"><svg viewBox="0 0 24 24" width="17" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>Import my shipment</button>${presets.map((i) => `<button data-i="${i}">Try sample · ${labels[i]}</button>`).join("")}<button data-i="2">Review a sample over the 20% limit</button></div>
 <div class="layout"><section><div class="bar"><h2>Declaration</h2></div>
 <div id="import" hidden><label>CSV, JSON, ClearCBAM XML or mill text<textarea rows="6" id="raw"></textarea></label><input id="file" type="file" accept=".csv,.txt,.json,.xml"><label><input type="checkbox" id="ai"> Auto-extract messy mill text</label><button id="parse">Load &amp; verify records</button> <a href="/template.csv">CSV template</a><p id="issue" role="status"></p></div>
-<div id="pages"></div><form id="declarationForm">${group("Importer & goods", ["eori", "period", "cn", "origin"])}<details><summary style="cursor:pointer;font-weight:600;margin-block:0.65rem;">Installation, emissions &amp; carbon price fields (auto-filled by sample or CSV)</summary>${group("Installation", ["operator", "installation"])}${emissions}${group("Carbon price", ["carbonPaid", "proof"])}</details></form></section>
+<div id="pages"></div><form id="declarationForm">${group("Importer & goods", ["eori", "period", "cn", "origin"])}<details><summary class="declaration-more">Installation, emissions &amp; carbon price fields (auto-filled by sample or CSV)</summary>${group("Installation", ["operator", "installation"])}${emissions}${group("Carbon price", ["carbonPaid", "proof"])}</details></form></section>
 <aside><section class="report"><div class="bar"><h2>Verification</h2><span id="status" role="status">Checking…</span></div><div id="result"></div>
 <div class="actions"><button id="ownData" class="primary" hidden>Import my shipment</button><button class="primary" id="export">Compile XML <span>↓</span></button><div id="files"></div><small id="quota"></small></div>
 <div id="pro" hidden>${offer(false)}</div></section>
@@ -224,7 +224,7 @@ export function page(
   const content = mill
     ? `<section><h2 id="mill"></h2><form>${emissions}<button class="primary">Verify & lock certificate</button><p id="message" role="status"></p></form><p>Verified with ClearCBAM by PiStack</p></section>`
     : (info[p] ?? editor(routes[p][2] ?? 0, checkout));
-  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} | ClearCBAM by PiStack</title><meta name="description" content="${desc}">${mill ? '<meta name="robots" content="noindex">' : '<link rel="canonical" href="https://clearcbam.pistacks.com' + p + '">' + (live ? '<script defer src="/metrics.js?v=2"></script><script defer src="https://ops.pistacks.com/beacon.js" data-app="clearcbam"></script>' : "")}<link rel="icon" href="/favicon.png"><link rel="stylesheet" href="/style.css?v=6"><script defer src="/app.js?v=2026122401"></script></head>
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} | ClearCBAM by PiStack</title><meta name="description" content="${desc}">${mill ? '<meta name="robots" content="noindex">' : '<link rel="canonical" href="https://clearcbam.pistacks.com' + p + '">' + (live ? '<script defer src="/metrics.js?v=2"></script><script defer src="https://ops.pistacks.com/beacon.js" data-app="clearcbam"></script>' : "")}<link rel="icon" href="/favicon.png"><link rel="stylesheet" href="/style.css?v=7"><script defer src="/app.js?v=2026122401"></script></head>
 <body data-checkout="${checkout}" data-record="${encodeURIComponent(JSON.stringify(mill || samples))}"><header><nav><a class="brand" href="/"><img src="/logo.png" alt="">ClearCBAM</a><a href="/">Verifier</a><a href="/b2b-customs-api">Broker API</a><a href="/docs">Docs</a><a href="/pricing">Pricing</a><a class="upgrade" href="/pricing">$29 Filing Pack ↗</a></nav></header><main class="${mill || info[p] ? "short" : ""}">${checkoutBanner}<div class="hero"><div><h1>${title}</h1><p>${desc}</p>${guidance}</div><img src="/mill.svg" alt=""></div>
 ${content}${related}<p class="note">${disclaimer}</p></main><footer><b>ClearCBAM by <a href="https://hub.pistacks.com">PiStack</a></b><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/docs">MCP docs</a><span>We keep run inputs and outputs for up to 30 days for accuracy and troubleshooting. Sensitive payment details are scrubbed.</span></footer></body></html>`;
 }

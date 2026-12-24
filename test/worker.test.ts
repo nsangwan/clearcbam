@@ -465,9 +465,12 @@ it("offers the same Pro deliverables in the report and failed MCP result", async
     expect.stringContaining("verification only"),
     expect.stringContaining("100 AI"),
     expect.stringContaining("/supplier/:token"),
-    expect.stringContaining("https://clearcbam.pistacks.com/mcp"),
+    expect.stringContaining("API access for automated ERP and customs workflows"),
   ]);
   for (const item of proUpgrade.deliverables) expect(html).toContain(item);
+  expect(html.match(/Need a lower price\?\s*Tell us what's fair\./gi)?.length ?? 0).toBeLessThanOrEqual(2);
+  expect(html).not.toMatch(/\bStreamable HTTP\b/i);
+  expect(html).not.toMatch(/\sstyle="/i);
 });
 
 it("sends live-only ops events without declaration fields or duplicate rule failures", async () => {
