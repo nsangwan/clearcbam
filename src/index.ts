@@ -2,7 +2,7 @@ import { captureRun } from "./evals";
 export { CbamWorkspaceDO } from "./workspace";
 import registry from "../server.json";
 import * as Sentry from "@sentry/cloudflare";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 import { type PackBindings, receiptId, findPackDetails, polarWebhook, benefitId, organizationId, licensed } from "./polar";
 export { PolarLedger } from "./polar";
 import {
@@ -43,6 +43,9 @@ const liveOrigins = new Set([base, alias]);
 export type OpsPayload = { route: string; context: string } & (
   | {
       kind: "funnel";
+      ipHash?: string;
+      toolName?: string;
+      clientInfo?: { name: string };
       stage:
         | "sample_run"
         | "real_run"
@@ -161,16 +164,25 @@ function trackLive(req: Request, url: URL) {
   );
 }
 
+function checkoutActor(req: Request, key?: string) {
+  const ip = req.headers.get("cf-connecting-ip");
+  if (!key || !ip || ip === "2a06:98c0:3600::103") return;
+  return createHmac("sha256", key)
+    .update(JSON.stringify(["clearcbam", "checkout", ip]))
+    .digest("hex").slice(0, 16);
+}
+
 function activatedCheckout(req: Request, checkoutCookie: string) {
   const h = req.headers;
   const ua = h.get("user-agent");
   return (
     req.method === "GET" &&
+    h.get("sec-fetch-site") === "same-origin" &&
     h.get("sec-fetch-mode") === "navigate" &&
     h.get("sec-fetch-dest") === "document" &&
     h.get("sec-fetch-user") === "?1" &&
     !!ua && ua.trim().length >= 8 &&
-    !/bot|crawl|spider|slurp|facebookexternalhit|pistackverifier|gtmetrix|headless|playwright|puppeteer|webdriver|selenium|lighthouse|curl|wget|httpclient|python|node-fetch|undici|postman|axios|automation|phantomjs|go-http|httpx|preview|monitor|scanner/i.test(ua) &&
+    !/bot|crawl|spider|slurp|facebookexternalhit|pistackverifier|gtmetrix|headless|playwright|puppeteer|webdriver|selenium|lighthouse|curl|wget|httpclient|python|node-fetch|undici|postman|axios|automation|phantomjs|go-http|httpx|preview|monitor|scanner|probe|prerender|fetcher|scrap|httpie|okhttp|libwww|apache-http|java\/|ruby|restsharp|insomnia|aiohttp|node\/|jsdom|cypress|k6\/|uptime|pingdom|pagespeed|synthetic/i.test(ua) &&
     !["sec-purpose", "purpose", "x-purpose", "x-moz"].some((name) =>
       /prefetch|prerender|preview/i.test(h.get(name) || ""),
     ) &&
@@ -357,6 +369,18 @@ const tools = [
   _meta: { upgrade: mcpUpgrade },
 }));
 type Stub = DurableObjectStub<import("./workspace").CbamWorkspaceDO>;
+// Keep in sync with pistack-ops/src/hygiene.ts. Never forward arbitrary client strings.
+const mcpClients = new Set([
+  "claude", "claude-ai", "claude-desktop", "claude-code", "claude-vscode",
+  "chatgpt", "codex", "codex-mcp-client", "cursor", "vscode", "cline", "windsurf",
+  "gemini-cli", "mcp-inspector", "inspector", "mcp-remote",
+]);
+
+function clientLabel(value: unknown) {
+  const name = typeof value === "string" && value.length <= 64 ? value.trim().toLowerCase() : "";
+  return mcpClients.has(name) ? name : "unknown";
+}
+
 async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, started: number) {
   let m;
   try {
@@ -388,8 +412,8 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
     result: object,
     repairHint = "Use tools/list to check required arguments before calling a tool.",
   ) => json({ ...rpc, result: { ...result, _meta: metadata(repairHint) } });
-  if (m.method === "initialize")
-    return ok({
+  if (m.method === "initialize") {
+    const response = ok({
       protocolVersion: ["2025-03-26", "2025-06-18", "2025-11-25"].includes(
         m.params?.protocolVersion,
       )
@@ -398,6 +422,11 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
       capabilities: { tools: {} },
       serverInfo: { name: manifest.name, version: manifest.version },
     });
+    // Stateless attribution only. Never use this client-supplied label for access.
+    const client = clientLabel(m.params?.clientInfo?.name);
+    response.headers.set("Mcp-Session-Id", client + "." + randomBytes(16).toString("hex"));
+    return response;
+  }
   if (m.method === "tools/list") return ok({ tools });
   if (m.method === "ping") return ok({});
   if (m.method !== "tools/call") return error(-32601, "Method not found");
@@ -422,6 +451,11 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
     emitOpsEvent(ctx, {
       kind: "funnel",
       stage: "mcp_call",
+      toolName: name,
+      clientInfo: {
+        name: clientLabel(m.params?.clientInfo?.name ?? m.params?._meta?.clientInfo?.name ??
+          req.headers.get("mcp-session-id")?.match(/^([a-z-]+)\.[a-f0-9]{32}$/)?.[1]),
+      },
       route: "/mcp",
       context,
     });
@@ -533,7 +567,7 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
       total: report.total,
       mass: report.mass,
       unit: report.unit,
-      repairHint: packHint + ". Send your Pro license as Authorization: Bearer <key> to /mcp.",
+      repairHint: [packHint, recovery.pack, recovery.pro].join(" "),
     }, true);
   captureRun(ctx, req, started, sampleOnly, normalized, report);
   if (report.xml) {
@@ -632,7 +666,7 @@ async function route(
     if (post) return fail("Use GET", 405);
     const tier = /\/pass99\/?$/.test(p)
       ? "pass99"
-      : /\/pack29\/?$/.test(p)
+      : /\/checkout(?:\/pack29)?\/?$/.test(p)
         ? "pack29"
         : "pro";
     const checkoutCookie =
@@ -658,6 +692,7 @@ async function route(
       emitOpsEvent(ctx, {
         kind: "funnel",
         stage: "upgrade_click",
+        ipHash: checkoutActor(req, env.OPS_EVAL_INGEST_TOKEN),
         route: p,
         context:
           tier === "pro"
@@ -765,7 +800,7 @@ async function route(
           "",
           "## Pricing & Upgrade",
           `- ${packHint}`,
-          `- [Single-click Pro checkout](${base}/checkout/pro). Free tier includes unlimited verification and on-screen preview; EU Registry XML exports start at $29 (one-time) or $99/year (12 exports). Use POST ${base}/api/v1/entitlement with a Bearer license to check Pro access.`,
+          "- Verification and preview are free and unlimited. Check Pro access with a Bearer license at POST " + base + "/api/v1/entitlement.",
           `- [ClearCBAM Pricing](${base}/pricing): $29 One-Time Filing Pack (1 XML export), $99 Annual Importer Pass (12 XML exports / 12 months, zero auto-renewal), or ClearCBAM Pro ($149/mo unlimited)`,
           `- [Wise B2B Invoice](${base}/pricing): Request a Wise Business invoice in ${BILLING_CURRENCIES.join(", ")} (SEPA, Faster Payments, ACH, EFT) via POST ${base}/api/v1/lead or email nitin@pistacks.com`,
         ].join("\n"),

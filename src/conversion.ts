@@ -160,7 +160,7 @@ export function handleConfigRequest(request: Request, env: Env, checkout: string
   return conversionJson(
     {
       ok: true,
-      checkoutUrl,
+      checkoutUrl: pack29Url,
       checkout: {
         pack29: pack29Url,
         pass99: pass99Url,

@@ -30,8 +30,8 @@ describe("GET /api/v1/config", () => {
     expect(res.headers.get("cache-control")).toContain("no-store");
     const body = await res.json<any>();
     expect(body.ok).toBe(true);
-    expect(body.checkoutUrl).toBe(LIVE_ORIGIN + "/checkout/pro");
-    expect(body.checkout.pro).toBe(body.checkoutUrl);
+    expect(body.checkoutUrl).toBe(LIVE_ORIGIN + "/checkout/pack29");
+    expect(body.checkout.pro).toBe(LIVE_ORIGIN + "/checkout/pro");
     expect(body.currencies).toEqual(["EUR", "GBP", "USD", "CAD"]);
     expect(body.billing).toEqual({
       monthlyUsd: 149,
@@ -40,7 +40,7 @@ describe("GET /api/v1/config", () => {
     });
   });
 
-  it("returns null checkout URL when POLAR_CHECKOUT_URL is invalid", async () => {
+  it("returns null Pro checkout URL when POLAR_CHECKOUT_URL is invalid", async () => {
     for (const invalid of [
       "",
       "http://buy.polar.sh/polar_cl_123",
@@ -53,7 +53,7 @@ describe("GET /api/v1/config", () => {
       const res = await runWorker("/api/v1/config", {}, { POLAR_CHECKOUT_URL: invalid });
       expect(res.status).toBe(200);
       const body = await res.json<any>();
-      expect(body.checkoutUrl).toBeNull();
+      expect(body.checkoutUrl).toBe(body.checkout.pack29);
       expect(body.checkout.pro).toBeNull();
       expect(body.currencies).toEqual(["EUR", "GBP", "USD", "CAD"]);
     }
@@ -480,6 +480,8 @@ it("tracks checkout once and offers Wise if the destination is unavailable", asy
       "user-agent": "Mozilla/5.0 Chrome/159.0",
       "sec-fetch-mode": "navigate",
       "sec-fetch-dest": "document",
+      "sec-fetch-site": "same-origin",
+      "cf-connecting-ip": "192.0.2.9",
       "sec-fetch-user": "?1",
     };
     const skipped = async (url: string, init: RequestInit) => {
@@ -491,6 +493,10 @@ it("tracks checkout once and offers Wise if the destination is unavailable", asy
     await skipped(path + "?internal=1", { headers });
     await skipped(path, {});
     for (const override of [
+      { "sec-fetch-site": "none" },
+      { "sec-fetch-site": "same-site" },
+      { "sec-fetch-site": "cross-site" },
+      { "user-agent": "Mozilla/5.0 okhttp/4" },
       { "sec-purpose": "prefetch;prerender" },
       { purpose: "preview" },
       { "x-moz": "prefetch" },
@@ -502,22 +508,23 @@ it("tracks checkout once and offers Wise if the destination is unavailable", asy
       { "user-agent": "HeadlessChrome" },
     ] as Record<string, string>[]) await skipped(path, { headers: { ...headers, ...override } });
     expect(spy).not.toHaveBeenCalled();
-    const response = await runWorker(path + "?private=1", { headers });
+    const response = await runWorker(path + "?private=1", { headers }, { OPS_EVAL_INGEST_TOKEN: "test-key" });
     expect(response.status).toBe(307);
     expect(response.headers.get("referrer-policy")).toBe("no-referrer");
     expect(response.headers.get("set-cookie")).toContain(
       "__Host-clearcbam_checkout=1; Max-Age=30; Path=/; HttpOnly; Secure; SameSite=Lax",
     );
     for (const prefix of ["/checkout", "/api/checkout"])
-      for (const suffix of ["", "/pro", "/monthly", "/pro-monthly/", "/polar"])
+      for (const suffix of ["/pro", "/monthly", "/pro-monthly/", "/polar"])
         await skipped(prefix + suffix, {
           headers: { ...headers, cookie: "other=1; __Host-clearcbam_checkout=1" },
         });
     expect(spy.mock.calls[0][1]?.headers).toMatchObject({ "user-agent": headers["user-agent"] });
     expect(spy).toHaveBeenCalledTimes(1);
     expect(JSON.parse(String(spy.mock.calls[0][1]?.body))).toMatchObject({
-      stage: "upgrade_click", route: path,
+      stage: "upgrade_click", route: path, ipHash: expect.stringMatching(/^[a-f0-9]{16}$/),
     });
+    expect(String(spy.mock.calls[0][1]?.body)).not.toContain("192.0.2.9");
     const fallback = await runWorker(path, {}, { POLAR_CHECKOUT_URL: "" });
     expect(fallback.status).toBe(200);
     expect(spy).toHaveBeenCalledTimes(1);
@@ -573,7 +580,7 @@ it("returns canonical checkout on the very first custom export", async () => {
   const config = await runWorker("/api/v1/config", {}, {}, origin);
   const checkoutUrl = LIVE_ORIGIN + "/checkout/pro";
   expect(await config.json()).toMatchObject({
-    checkoutUrl,
+    checkoutUrl: LIVE_ORIGIN + "/checkout/pack29",
     checkout: {
       pack29: LIVE_ORIGIN + "/checkout/pack29",
       pass99: LIVE_ORIGIN + "/checkout/pass99",
@@ -696,6 +703,8 @@ it("rejects disguised Pro links and deduplicates activated pack clicks independe
       "user-agent": "Mozilla/5.0 Chrome/159.0",
       "sec-fetch-mode": "navigate",
       "sec-fetch-dest": "document",
+      "sec-fetch-site": "same-origin",
+      "cf-connecting-ip": "192.0.2.9",
       "sec-fetch-user": "?1",
       cookie: "__Host-clearcbam_checkout=1",
     };
@@ -717,6 +726,35 @@ it("rejects disguised Pro links and deduplicates activated pack clicks independe
     expect(JSON.parse(String(spy.mock.calls[1][1]?.body))).toMatchObject({
       stage: "upgrade_click", route: path, context: "pack29",
     });
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it.each(["/checkout", "/api/checkout/"])("defaults %s to the filing pack", async path => {
+  const response = await runWorker(path);
+  expect(response.headers.get("location")).toBe("/pricing?wise=pack29#wise");
+});
+
+it("carries only allowlisted MCP names across stateless requests", async () => {
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
+  const toolName = "lookup_cbam_cn_code_rules";
+  const rpc = (method: string, params: object, headers = {}) =>
+    runWorker("/mcp", {
+      method: "POST", headers, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
+    });
+  try {
+    for (const name of [" Cursor ", "private@example.org"]) {
+      const init = await rpc("initialize", { clientInfo: { name } });
+      const session = init.headers.get("mcp-session-id")!;
+      expect(session).not.toContain("private");
+      await rpc("tools/call", { name: toolName, arguments: { cn: sample.cn } }, {
+        "mcp-session-id": session,
+      });
+      expect(JSON.parse(String(spy.mock.calls.at(-1)?.[1]?.body))).toMatchObject({
+        stage: "mcp_call", toolName, clientInfo: { name: name.includes("@") ? "unknown" : "cursor" },
+      });
+    }
   } finally {
     spy.mockRestore();
   }

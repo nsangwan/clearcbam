@@ -435,11 +435,11 @@ it.each([
 it("offers the same Pro deliverables in the report and failed MCP result", async () => {
   const html = await (await get("/")).text();
   const checkout = html.match(/data-checkout="([^"]+)"/)?.[1];
-  expect(checkout).toBe("/checkout/pro");
+  expect(checkout).toBe("/checkout/pack29");
   for (const id of ["pro", "batchPro"]) {
     const offer = html.split(`id="${id}"`)[1].split("</section>")[0];
     expect(offer).toContain(
-      `data-upgrade-cta="post_run_pro" href="${checkout}"`,
+      `data-upgrade-cta="post_run_pro" href="/checkout/pro"`,
     );
     expect(offer).toContain("ClearCBAM Pro · $149/mo");
     expect(offer).toContain("batch CSV declarations");
@@ -549,6 +549,8 @@ it("sends live-only ops events without declaration fields or duplicate rule fail
         {
           ...funnel,
           stage: "mcp_call",
+          toolName: "lookup_cbam_cn_code_rules",
+          clientInfo: { name: "unknown" },
           route: "/mcp",
           context: "lookup_cbam_cn_code_rules",
         },
@@ -861,7 +863,7 @@ it("deduplicates concurrent paid orders and retries independently of workspace a
 it.each(["/checkout", "/api/checkout"])(
   "redirects %s to the configured checkout only",
   async (prefix) => {
-    for (const path of ["", "/pro", "/polar", "/monthly", "/pro-monthly/"]) {
+    for (const path of ["/pro", "/polar", "/monthly", "/pro-monthly/"]) {
       const r = await exports.default.fetch(
         "https://unit.test" +
           prefix +
