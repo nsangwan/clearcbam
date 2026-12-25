@@ -628,7 +628,7 @@ it("routes Polar success and cancellation to the initiating host without sharing
     expect(marker).toContain("Domain=pistacks.com");
     expect(cookies.find(c => c.startsWith("cbam="))).not.toContain("Domain=");
     const headers = { cookie: marker.split(";")[0] };
-    for (const path of ["/", "/?checkout=success&checkout_id=private"]) {
+    for (const path of ["/", "/?checkout=canceled", "/?checkout=success&checkout_id=private"]) {
       const returned = await runWorker(path, { headers }, {}, other);
       expect(returned.status).toBe(302);
       expect(returned.headers.get("location")).toBe(origin + path.split("&")[0]);
@@ -719,6 +719,7 @@ it("rejects disguised Pro links and deduplicates activated pack clicks independe
       stage: "upgrade_click", route: path, context: "pack29_wise",
     });
     await runWorker(path, { headers: { ...headers, cookie: "__Host-clearcbam_checkout_pack29=1" } });
+    await runWorker(path, { headers: { ...headers, "sec-fetch-site": "none" } });
     await runWorker(path, { headers: { ...headers, purpose: "prefetch" } });
     await runWorker(path + "?internal=1", { headers });
     expect(spy).toHaveBeenCalledTimes(1);
@@ -748,12 +749,21 @@ it("carries only allowlisted MCP names across stateless requests", async () => {
       const init = await rpc("initialize", { clientInfo: { name } });
       const session = init.headers.get("mcp-session-id")!;
       expect(session).not.toContain("private");
-      await rpc("tools/call", { name: toolName, arguments: { cn: sample.cn } }, {
-        "mcp-session-id": session,
-      });
-      expect(JSON.parse(String(spy.mock.calls.at(-1)?.[1]?.body))).toMatchObject({
-        stage: "mcp_call", toolName, clientInfo: { name: name.includes("@") ? "unknown" : "cursor" },
-      });
+      const headers = { "mcp-session-id": session };
+      const discovery = ["tools/list", "ping", "resources/list", "prompts/list"];
+      for (const method of discovery) await rpc(method, {}, headers);
+      await rpc("tools/call", { name: toolName, arguments: { cn: sample.cn } }, headers);
+      await rpc("tools/call", { name: "private@example.org" }, headers);
+      await rpc("ping", {}, { ...headers, "X-PiStack-Internal": "1" });
+      const events = spy.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+      expect(events).toEqual(["initialize", ...discovery, toolName, "unknown"].map(label =>
+        expect.objectContaining({
+          stage: "mcp_call", toolName: label, context: label,
+          clientInfo: { name: name.includes("@") ? "unknown" : "cursor" },
+        }),
+      ));
+      expect(JSON.stringify(events)).not.toContain("private@example.org");
+      spy.mockClear();
     }
   } finally {
     spy.mockRestore();

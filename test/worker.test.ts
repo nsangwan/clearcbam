@@ -903,16 +903,18 @@ it("enables the beacon on both live origins only", async () => {
   }
 });
 
-it("keeps discovery, malformed input and synthetic calls out of live telemetry", async () => {
+it("attributes MCP requests independently of sample, validation and payment outcomes", async () => {
   const mock = vi
     .spyOn(globalThis, "fetch")
     .mockImplementation(async () => new Response());
   try {
+    const expectedTools: string[] = [];
     const send = async (
       method: string,
       args: unknown,
       name = "lookup_cbam_cn_code_rules",
     ) => {
+      expectedTools.push(method === "tools/call" ? name : method);
       const ctx = createExecutionContext();
       const res = await worker.fetch(
         new Request(primary + "/mcp", {
@@ -1007,7 +1009,10 @@ it("keeps discovery, malformed input and synthetic calls out of live telemetry",
     }
     const compiled = await send("tools/call", sample, "verify_and_compile_cbam_declaration");
     expect(compiled.result._meta.upgrade).toEqual(offer);
-    expect(mock).not.toHaveBeenCalled();
+    const calls = mock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)));
+    expect(calls.map(event => event.toolName)).toEqual(expectedTools);
+    expect(calls.every(event => event.stage === "mcp_call")).toBe(true);
+    mock.mockClear();
     expect(
       (await send("tools/call", { cn: "76042100" })).result._meta,
     ).toMatchObject({ upgrade, repairHint: expect.any(String) });
@@ -1025,10 +1030,11 @@ it("keeps discovery, malformed input and synthetic calls out of live telemetry",
     expect(payload.status).toBe(402);
     expect(payload.results).toHaveLength(1);
     expect(payload).not.toHaveProperty("xml");
-    expect(mock.mock.calls
+    const events = mock.mock.calls
       .filter(([url]) => url === "https://ops.pistacks.com/v1/ingest")
-      .map(([, init]) => JSON.parse(String(init?.body)).stage))
-      .toEqual(["mcp_call", "real_run"]);
+      .map(([, init]) => JSON.parse(String(init?.body)));
+    expect(events.map(event => event.stage)).toEqual(["mcp_call", "mcp_call", "real_run"]);
+    expect(events[1].toolName).toBe("verify_and_compile_cbam_declaration");
   } finally {
     mock.mockRestore();
   }
@@ -1219,6 +1225,47 @@ it("does not partially import a duplicate lot or truncated weight table", async 
     const text = [certificateHeader, "Net Weight", lot, ...tail].join("\n");
     expect((await post("/api/extract", { text })).status).toBe(400);
   }
+});
+
+it.each(["clearcbam", "cbam"])("restores a paid pack to the initiating %s workspace", async host => {
+  const origin = "https://" + host + ".pistacks.com";
+  const other = host === "cbam" ? primary : "https://cbam.pistacks.com";
+  const ctx = createExecutionContext();
+  const bindings = Object.assign({}, env, {
+    SENTRY_DSN: "", POLAR_PACK29_URL: "https://buy.polar.sh/test-pack",
+    POLAR_PACK29_PRODUCT_ID: "test-pack",
+  });
+  const start = await worker.fetch(new Request(origin + "/checkout/pack29?internal=1", {
+    headers: { "sec-fetch-mode": "navigate", "sec-fetch-user": "?1" },
+  }), bindings, ctx);
+  await waitOnExecutionContext(ctx);
+  expect(start.status).toBe(307);
+  const cookies = start.headers.getSetCookie().map(value => value.split(";")[0]);
+  const cookie = cookies.find(value => value.startsWith("cbam="))!;
+  const marker = cookies.find(value => value.startsWith("__Secure-clearcbam_return="))!;
+  const post = (path: string, data: object) => exports.default.fetch(origin + "/api/" + path + "?internal=1", {
+    method: "POST", headers: { cookie }, body: JSON.stringify(data),
+  });
+  const submit = () => post("export", { ...sample, operator: "Filing mill" });
+  expect((await submit()).status).toBe(402);
+  const checkout_id = crypto.randomUUID();
+  const returned = await exports.default.fetch(other + "/?checkout=success&checkout_id=" + checkout_id, {
+    redirect: "manual", headers: { cookie: marker },
+  });
+  const location = new URL(returned.headers.get("location")!);
+  expect(location.href).toBe(origin + "/?checkout=success#pack=" + checkout_id);
+  const restore = async () => (await post("pack", { id: location.hash.slice(6) })).json();
+  expect(await restore()).toEqual({ available: false });
+  // A delayed webhook without workspace metadata must still support receipt recovery.
+  const key = btoa(crypto.randomUUID());
+  const paid = await sendPolar(key, new Webhook(key, { format: "raw" }), {
+    type: "order.paid", timestamp: new Date().toISOString(),
+    data: { id: crypto.randomUUID(), checkout_id, product_id: "test-pack" },
+  });
+  expect(paid.status).toBe(200);
+  expect(await restore()).toEqual({ available: true, credits: 1, plan: "pack29" });
+  expect((await submit()).status).toBe(200);
+  expect((await submit()).status).toBe(402);
 });
 
 it("spends one pack atomically across hosts, with terminal refunds and no Pro privileges", async () => {

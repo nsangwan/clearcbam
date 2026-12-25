@@ -45,10 +45,9 @@ export function validatePolarCheckoutUrl(value: unknown): string | null {
 
 export function buildWorkspaceCheckoutUrl(
   env: Env,
-  workspace?: string,
-  tier: boolean | "pro" | "pack29" | "pass99" = false,
+  workspace: string,
+  plan: "pro" | "pack29" | "pass99",
 ): string | null {
-  const plan = tier === true ? "pack29" : tier === false ? "pro" : tier;
   const urlKey =
     plan === "pack29"
       ? "POLAR_PACK29_URL"

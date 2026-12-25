@@ -370,6 +370,7 @@ const tools = [
 }));
 type Stub = DurableObjectStub<import("./workspace").CbamWorkspaceDO>;
 // Keep in sync with pistack-ops/src/hygiene.ts. Never forward arbitrary client strings.
+const discoveryMethods = new Set(["initialize", "tools/list", "resources/list", "prompts/list", "ping"]);
 const mcpClients = new Set([
   "claude", "claude-ai", "claude-desktop", "claude-code", "claude-vscode",
   "chatgpt", "codex", "codex-mcp-client", "cursor", "vscode", "cline", "windsurf",
@@ -404,6 +405,24 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
   if (m?.jsonrpc !== "2.0" || typeof m.method !== "string")
     return error(-32600, "Invalid Request");
   if (m.id === undefined) return new Response(null, { status: 202 });
+  // Count requests independently of argument validation, sample filtering and payment.
+  const client = clientLabel(
+    m.params?.clientInfo?.name ?? m.params?._meta?.clientInfo?.name ??
+    req.headers.get("mcp-session-id")?.match(/^([a-z-]+)\.[a-f0-9]{32}$/)?.[1],
+  );
+  if (m.method === "tools/call" || discoveryMethods.has(m.method)) {
+    const toolName = m.method === "tools/call"
+      ? tools.find(tool => tool.name === m.params?.name)?.name ?? "unknown"
+      : m.method;
+    emitOpsEvent(ctx, {
+      kind: "funnel",
+      stage: "mcp_call",
+      toolName,
+      clientInfo: { name: client },
+      route: "/mcp",
+      context: toolName,
+    });
+  }
   const metadata = (repairHint: string) => ({
     upgrade: mcpUpgrade,
     repairHint,
@@ -423,7 +442,6 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
       serverInfo: { name: manifest.name, version: manifest.version },
     });
     // Stateless attribution only. Never use this client-supplied label for access.
-    const client = clientLabel(m.params?.clientInfo?.name);
     response.headers.set("Mcp-Session-Id", client + "." + randomBytes(16).toString("hex"));
     return response;
   }
@@ -447,18 +465,6 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
       upgrade: mcpUpgrade,
     });
   };
-  const recordCall = () =>
-    emitOpsEvent(ctx, {
-      kind: "funnel",
-      stage: "mcp_call",
-      toolName: name,
-      clientInfo: {
-        name: clientLabel(m.params?.clientInfo?.name ?? m.params?._meta?.clientInfo?.name ??
-          req.headers.get("mcp-session-id")?.match(/^([a-z-]+)\.[a-f0-9]{32}$/)?.[1]),
-      },
-      route: "/mcp",
-      context,
-    });
   if (!tools.some((t) => t.name === name)) return invalid("Unknown tool");
   if (a == null || (typeof a === "object" && !Object.keys(a).length))
     return invalid("Missing arguments");
@@ -484,7 +490,6 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
     )
       return invalid("Invalid CN code");
     const cat = category(lookup.cn);
-    if (cat) recordCall();
     return result(
       {
         category: cat,
@@ -571,7 +576,6 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
     }, true);
   captureRun(ctx, req, started, sampleOnly, normalized, report);
   if (report.xml) {
-    recordCall();
     emitOpsEvent(ctx, {
       kind: "funnel",
       stage: "own_data_success",
@@ -1048,12 +1052,13 @@ const handler = {
     // Polar currently returns to the alias on success and cancellation.
     // Keep same-host checkout links so existing workspaces retain their data.
     const success = url.searchParams.get("checkout") === "success";
+    const canceled = url.searchParams.get("checkout") === "canceled";
     const returnHost = req.headers.get("cookie")?.split(";")
       .map(part => part.trim()).find(part => part.startsWith(returnCookie + "="));
     const fromAlias = returnHost === returnCookie + "=alias";
     const fromPrimary = returnHost === returnCookie + "=primary";
     const returning = liveOrigins.has(url.origin) && url.pathname === "/" &&
-      req.method === "GET" && (success || !url.search) && (fromAlias || fromPrimary);
+      req.method === "GET" && (success || canceled || !url.search) && (fromAlias || fromPrimary);
     const clearReturn = returnCookie + "=; Max-Age=0" + returnScope;
     const destination = fromAlias ? alias : base;
     const checkoutId = url.searchParams.get("checkout_id");
@@ -1062,7 +1067,7 @@ const handler = {
       return new Response(null, {
         status: 302,
         headers: {
-          location: (returning ? destination : url.origin) + (success ? "/?checkout=success" : "/") +
+          location: (returning ? destination : url.origin) + (success ? "/?checkout=success" : canceled ? "/?checkout=canceled" : "/") +
             (recover ? "#pack=" + checkoutId : ""),
           "set-cookie": clearReturn,
           "cache-control": "no-store",
