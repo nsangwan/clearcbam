@@ -109,12 +109,20 @@ function AdvisorApp({
   const isStreaming = status === "submitted" || status === "streaming";
   const currentDecl = getDeclaration();
 
-  // Sync declaration whenever advisor opens or user edits declaration
+  // Sync declaration and hydrate any existing proposals whenever advisor connects or declaration updates
   useEffect(() => {
     if (!connected) return;
     const snap = getDeclaration();
-    if (!snap || !snap.rows.length) return;
-    agent.call("syncDeclaration", [snap]).catch(() => undefined);
+    if (snap && snap.rows.length) {
+      agent.call("syncDeclaration", [snap]).catch(() => undefined);
+    }
+    agent
+      .call("getAdvisorSummary", [])
+      .then((res) => {
+        const data = res as { proposals?: ProposalCardData[] } | null;
+        if (Array.isArray(data?.proposals)) setProposals(data.proposals);
+      })
+      .catch(() => undefined);
   }, [connected, syncTick, agent, getDeclaration]);
 
   // Auto-scroll on new messages / streaming deltas
@@ -297,10 +305,11 @@ function AdvisorApp({
                     const state = String(p.state || "running");
                     const done =
                       state === "output-available" || state === "result";
+                    const failed = state === "output-error";
                     return (
                       <div key={idx} className="advisor-tool-card">
                         <span className={done ? "tool-badge done" : "tool-badge"}>
-                          {done ? "Checked" : "Running…"}
+                          {done ? "Checked" : failed ? "Notice" : "Running…"}
                         </span>
                         <span>{TOOL_LABELS[name] || name}</span>
                       </div>

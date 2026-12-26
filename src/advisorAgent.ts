@@ -119,12 +119,36 @@ export type AdvisorEnv = Env & {
   ADVISOR_DISABLED?: string;
 };
 
+/**
+ * Guards against dual-format workers-ai-provider@4.0.1 SSE frames where each token
+ * is emitted twice consecutively (once from `response` and once from `choices[0].delta.content`).
+ * Uses stateful pair-toggle deduplication:
+ *   A, A -> A (resets memory so legitimate repeated tokens A, A, A, A -> A, A).
+ */
+export function createWorkersAiChunkDeduper() {
+  let lastRaw = "";
+  return (nextChunk: string): string => {
+    if (!nextChunk) return "";
+    if (nextChunk === lastRaw) {
+      lastRaw = "";
+      return "";
+    }
+    if (lastRaw.length >= 24 && nextChunk.startsWith(lastRaw)) {
+      const diff = nextChunk.slice(lastRaw.length);
+      lastRaw = nextChunk;
+      return diff;
+    }
+    lastRaw = nextChunk;
+    return nextChunk;
+  };
+}
+
 export function dedupeWorkersAiChunk(
   lastChunk: string,
   nextChunk: string,
 ): string {
   if (!nextChunk) return "";
-  if (lastChunk.length >= 16 && nextChunk === lastChunk) return "";
+  if (nextChunk === lastChunk) return "";
   if (lastChunk.length >= 24 && nextChunk.startsWith(lastChunk)) {
     return nextChunk.slice(lastChunk.length);
   }
@@ -666,9 +690,9 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
           description:
             "Look up an 8-digit Annex I CN code's CBAM category, Annex II scope, production routes, and versioned EU default SEE with 2026-2028 markup and Column A/B SEFA benchmarks.",
           inputSchema: z.object({
-            cn: z.string().describe("8-digit CN commodity code, e.g. 73181588"),
+            cn: z.union([z.string(), z.number()]).transform(String).describe("8-digit CN commodity code, e.g. 73181588"),
             origin: z.string().optional().describe("2-letter ISO origin code, e.g. IN"),
-            year: z.number().int().min(2026).max(2034).optional().describe("Reporting year, default 2026"),
+            year: z.coerce.number().int().min(2026).max(2034).optional().describe("Reporting year, default 2026"),
             productionRoute: z.string().optional().describe("Optional production route"),
           }),
           execute: async ({ cn, origin, year, productionRoute }) => {
@@ -697,7 +721,7 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
           description:
             "Propose a human-in-the-loop update to the active declaration (creates a Confirm/Dismiss proposal card; never mutates automatically). Changing factual fields invalidates prior verification assumptions until re-verified.",
           inputSchema: z.object({
-            rowIndex: z.number().int().min(0).describe("0-based row index"),
+            rowIndex: z.coerce.number().int().min(0).default(0).describe("0-based row index (default 0)"),
             field: z.enum([
               "productionRoute",
               "etsPriceEur",
@@ -712,9 +736,9 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
               "operator",
               "installation",
             ]),
-            value: z.string().describe("Proposed value in human units (e.g. 'EAF', '80', '1.25')"),
-            title: z.string().describe("Short action card title"),
-            rationale: z.string().describe("Concise explanation of why this change is proposed"),
+            value: z.union([z.string(), z.number()]).transform(String).describe("Proposed value in human units (e.g. 'EAF', '80', '1.25')"),
+            title: z.string().default("Update declaration field").describe("Short action card title"),
+            rationale: z.string().default("User-requested update").describe("Concise explanation of why this change is proposed"),
           }),
           execute: async ({ rowIndex, field, value, title, rationale }) => {
             const decl = self.state.declaration;
@@ -848,7 +872,7 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
       const stream = createUIMessageStream({
         execute: async ({ writer }) => {
           let emittedText = "";
-          let lastChunk = "";
+          const dedupe = createWorkersAiChunkDeduper();
           const baseStream = result.toUIMessageStream();
           const reader = baseStream.getReader();
           try {
@@ -856,9 +880,8 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
               const { done, value } = await reader.read();
               if (done) break;
               if (value.type === "text-delta") {
-                const cleaned = dedupeWorkersAiChunk(lastChunk, value.delta);
+                const cleaned = dedupe(value.delta);
                 if (!cleaned) continue;
-                lastChunk = value.delta;
                 emittedText += cleaned;
                 writer.write({ ...value, delta: cleaned });
               } else {

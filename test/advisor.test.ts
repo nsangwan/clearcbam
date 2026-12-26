@@ -3,6 +3,7 @@ import { env, exports } from "cloudflare:workers";
 import { sample } from "../src/verifier";
 import {
   buildFallbackSynthesis,
+  createWorkersAiChunkDeduper,
   dedupeWorkersAiChunk,
   validateProposalIntegrity,
 } from "../src/advisorAgent";
@@ -106,8 +107,12 @@ describe("Pillar 2: CBAM Advisor security, state authority, and streaming guards
     );
     expect(okRoute.ok).toBe(true);
 
-    // Stream chunk deduplication preserves short valid tokens & strips consecutive duplicate long chunks
-    expect(dedupeWorkersAiChunk("100", "100")).toBe("100");
+    // Stateful Workers AI dual-token deduper turns A,A,B,B into A,B while preserving A,A,A,A -> A,A
+    const dedupe = createWorkersAiChunkDeduper();
+    const out = ["I", "I", "'ve", "'ve", " checked", " checked", "100", "100", "100", "100"]
+      .map(dedupe)
+      .join("");
+    expect(out).toBe("I've checked100100");
     expect(
       dedupeWorkersAiChunk(
         "This is a duplicated sentence chunk.",
