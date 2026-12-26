@@ -1396,3 +1396,36 @@ it("contains no banned marketing jargon on public pages or MCP tools", async () 
   ).text();
   for (const pattern of banned) expect(listing, `mcp matched ${pattern}`).not.toMatch(pattern);
 });
+
+it("reproduces the 15 import rules for a weight-only mill certificate", async () => {
+  const text = [certificateHeader, "Net Weight", "LOT123: 1250 kg", signature].join("\n");
+  const body = new FormData();
+  body.append("text", text);
+  const intake = await exports.default.fetch("https://unit.test/api/intake", { method: "POST", body });
+  expect(intake.status).toBe(200);
+  const { report } = await intake.json<{ report: { items: { row: Row }[] } }>();
+  const response = await post("/api/verify", { rows: report.items.map(i => i.row) });
+  const data = await response.json<{ results: ReturnType<typeof check>[]; repairHint: string }>();
+  expect(data.results[0].errors.map(e => Number(e.id.slice(-2)))).toEqual(
+    [1, 2, 3, 4, 6, 7, 8, 11, 12, 13, 14, 15, 16, 17, 19],
+  );
+  expect(data.repairHint).toContain("Only operator and mass");
+  expect(data.repairHint).toContain("$29 One-Time Filing Pack");
+  expect(data.repairHint).toContain("Wise B2B");
+});
+
+it("explains how to repair invalid verification requests and rule failures", async () => {
+  for (const response of [
+    await exports.default.fetch("https://unit.test/api/verify", { method: "POST", body: "{" }),
+    await post("/api/verify", { rows: [] }),
+    await post("/api/verify", { rows: sample }),
+    await post("/api/verify", { ...sample, direct: "" }),
+  ]) {
+    const { repairHint } = await response.json<{ repairHint: string }>();
+    expect(repairHint).toContain(response.ok ? "CBAM-11" : "POST JSON");
+    expect(repairHint).toContain("$29 One-Time Filing Pack");
+    expect(repairHint).toContain("/checkout/pack29");
+    expect(repairHint).toContain("Wise B2B");
+    expect(repairHint).toContain("/api/v1/lead");
+  }
+});

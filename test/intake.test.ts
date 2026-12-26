@@ -268,3 +268,14 @@ describe("Pillar 1: Messy real-world customs & CBAM intake", () => {
     expect(parsed.rows).toHaveLength(1);
   });
 });
+
+it("unwraps declaration rows, skips blank records and preserves unknown evidence", () => {
+  const row = { "Net Mass (t)": "12", "CN code": "73181588", fuel: "", precursorEmissions: "bad" };
+  const report = ingestCsvOrText(JSON.stringify({ rows: [{}, row], metadata: [] }));
+  expect(report.items).toHaveLength(1);
+  expect(report.items[0].row).toMatchObject({
+    mass: "12", cn: "73181588", fuel: "", precursorEmissions: "", direct: "", eori: "",
+  });
+  for (const data of [{ rows: [] }, { rows: row }, { shipments: [row] }])
+    expect(() => ingestCsvOrText(JSON.stringify(data))).toThrow();
+});

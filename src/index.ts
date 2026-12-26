@@ -89,7 +89,7 @@ export function emitOpsEvent(ctx: OpsContext, payload: OpsPayload) {
       // The collector classifies requests without a user agent as bots.
       headers: {
         "content-type": "application/json",
-        "user-agent": ctx.userAgent,
+        "user-agent": payload.route === "/mcp" ? "ClearCBAM-MCP/1.0" : ctx.userAgent,
       },
       body: JSON.stringify({ app: "clearcbam", ...payload }),
     }).catch(() => undefined),
@@ -318,6 +318,12 @@ const mcpUpgrade = {
   recovery,
 };
 const { pro, freeTier, wiseInvoice } = mcpUpgrade;
+function verifyHint(action: string) {
+  return action + " Verification is free. For XML export, choose the $29 One-Time Filing Pack at " +
+    packCheckout + " or request a Wise B2B invoice at " + wiseInvoice.url +
+    "?wise=pack29#wise or POST " + wiseInvoice.api + ".";
+}
+
 const upgradeDescription = [
   `${packOffer.price} ${packOffer.plan} (browser only). ${packOffer.deliverables[0]} ${packCheckout}`,
   `${passOffer.price} ${passOffer.plan} (browser only). ${passOffer.deliverables[0]} ${passCheckout}`,
@@ -397,7 +403,8 @@ const mcpClients = new Set([
 
 function clientLabel(value: unknown) {
   const name = typeof value === "string" && value.length <= 64 ? value.trim().toLowerCase() : "";
-  return mcpClients.has(name) ? name : "unknown";
+  const label = name.replace(/[ _]+/g, "-");
+  return mcpClients.has(label) ? label : undefined;
 }
 
 async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, started: number) {
@@ -424,10 +431,11 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
     return error(-32600, "Invalid Request");
   if (m.id === undefined) return new Response(null, { status: 202 });
   // Count requests independently of argument validation, sample filtering and payment.
-  const client = clientLabel(
-    m.params?.clientInfo?.name ?? m.params?._meta?.clientInfo?.name ??
-    req.headers.get("mcp-session-id")?.match(/^([a-z-]+)\.[a-f0-9]{32}$/)?.[1],
-  );
+  const client = clientLabel(m.params?.clientInfo?.name) ??
+    clientLabel(m.params?._meta?.clientInfo?.name) ??
+    clientLabel(req.headers.get("mcp-session-id")?.match(/^([a-z-]+)\.[a-f0-9]{32}$/)?.[1]) ??
+    clientLabel(req.headers.get("user-agent")?.split("/", 1)[0]) ??
+    "unknown";
   if (m.method === "tools/call" || discoveryMethods.has(m.method)) {
     const toolName = m.method === "tools/call"
       ? tools.find(tool => tool.name === m.params?.name)?.name ?? "unknown"
@@ -464,6 +472,8 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
     return response;
   }
   if (m.method === "tools/list") return ok({ tools });
+  if (m.method === "resources/list") return ok({ resources: [] });
+  if (m.method === "prompts/list") return ok({ prompts: [] });
   if (m.method === "ping") return ok({});
   if (m.method !== "tools/call") return error(-32601, "Method not found");
   const { name, arguments: a } = m.params || {};
@@ -792,13 +802,19 @@ async function route(
   const db = env.CBAM_DO.getByName(workspace);
   const plain = (s: string, type = "text/plain") =>
     new Response(s, { headers: { "content-type": type + "; charset=utf-8" } });
+  const requestFail = (error: string, status = 400) => p === "/api/verify"
+    ? json({ error, repairHint: verifyHint(
+        "POST JSON from the same origin with 1–100 rows sharing EORI, period and unit. " +
+        'Use {"rows":[...]} under 200 KB. Send CSV or XLSX to /api/intake first.',
+      ) }, status)
+    : fail(error, status);
   if (p === "/api/intake") return handleIntakeRoute(req, url);
   if (
     (post || req.method === "DELETE") &&
     req.headers.has("origin") &&
     req.headers.get("origin") !== url.origin
   )
-    return fail("Invalid origin", 403);
+    return requestFail("Invalid origin", 403);
   if (req.method === "OPTIONS" && p === "/.well-known/mcp/server-card.json")
     return new Response(null, { status: 204, headers: serverCardCors });
   if (p === "/api/declaration" && req.method === "DELETE") {
@@ -810,13 +826,13 @@ async function route(
   }
   if (
     (!post && !["GET", "HEAD"].includes(req.method)) ||
-    (!post && p === "/mcp")
+    (!post && (p === "/mcp" || p === "/api/verify"))
   )
-    return fail("Method not allowed", 405);
+    return requestFail("Method not allowed", 405);
   if (Number(req.headers.get("content-length")) > 200000)
-    return fail("Too large", 413);
+    return requestFail("Too large", 413);
   const raw = post ? await req.text() : "";
-  if (raw.length > 200000) return fail("Too large", 413);
+  if (raw.length > 200000) return requestFail("Too large", 413);
   if (
     /^\/(?:api\/)?checkout(?:\/(?:pack29|pass99|pro|polar|monthly|pro-monthly))?\/?$/.test(p)
   ) {
@@ -1003,7 +1019,7 @@ async function route(
       data = JSON.parse(raw);
       if (!data) throw Error();
     } catch {
-      return fail("Expected JSON");
+      return requestFail("Expected JSON");
     }
   if (post && p === "/api/pack") {
     if (!(await db.rateLimit("pack", 30, 60000))) return fail("Try again shortly.", 429);
@@ -1171,6 +1187,8 @@ async function route(
   ) {
     const isEnvelope =
       data && !Array.isArray(data) && typeof data === "object" && Array.isArray(data.rows);
+    if (!isEnvelope && Object.hasOwn(data, "rows"))
+      return requestFail("Expected rows to be an array of declaration objects.");
     const rawRowsInput = isEnvelope ? data.rows : data;
     const rawMetadata: RowMetadata[] | undefined = isEnvelope
       ? data.metadata
@@ -1184,7 +1202,7 @@ async function route(
       rows = normalize(rawRowsInput);
       report = compile(rows);
     } catch {
-      return fail(
+      return requestFail(
         "Check the file, EORI, period and units. Use 1–100 matching rows.",
       );
     }
@@ -1312,6 +1330,17 @@ async function route(
       finance,
     };
     captureRun(ctx, req, started, sampleOnly, rows, verification);
+    if (p === "/api/verify" && !report.xml) {
+      const index = report.results.findIndex(r => r.errors.length);
+      const first = report.results[index].errors[0];
+      const action = rows[index].operator && rows[index].mass &&
+        fields.every(k => k === "operator" || k === "mass" || !rows[index][k])
+        ? "Only operator and mass are present. Add EORI, period, origin, eight-digit CN code and installation ID. Complete fuel, emissions, precursor and payment fields from source records."
+        : first.id + " " + first.message + " Correct all flagged fields in results.";
+      return json({ ...verification, repairHint: verifyHint(
+        "Row " + (index + 1) + ". " + action + " Never substitute zero for missing evidence.",
+      ) });
+    }
     return json(verification);
   }
   return fail("Not found", 404);

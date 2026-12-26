@@ -769,3 +769,23 @@ it("carries only allowlisted MCP names across stateless requests", async () => {
     spy.mockRestore();
   }
 });
+
+it("uses allowlisted MCP user-agent labels without forwarding raw agents to Ops", async () => {
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
+  try {
+    for (const method of ["resources/list", "prompts/list"]) {
+      const response = await runWorker("/mcp", {
+        method: "POST", headers: { "user-agent": "Claude Desktop/1.2 private" },
+        body: JSON.stringify({ jsonrpc: "2.0", id: 1, method }),
+      });
+      expect(await response.json()).toMatchObject({ result: { [method.split("/")[0]]: [] } });
+      const init = spy.mock.calls.at(-1)![1]!;
+      expect(init.headers).toMatchObject({ "user-agent": "ClearCBAM-MCP/1.0" });
+      expect(JSON.parse(String(init.body))).toMatchObject({
+        stage: "mcp_call", toolName: method, clientInfo: { name: "claude-desktop" },
+      });
+    }
+  } finally {
+    spy.mockRestore();
+  }
+});

@@ -680,7 +680,7 @@ function buildReportFromTable(
 
     // Preserve unknowns explicitly for required evidence fields; zero only optional zero-default fields when untouched
     for (const opt of ["fuel", "precursorMass", "precursorEmissions", "defaultEmissions", "carbonPaid"] as const) {
-      if (row[opt] === "") row[opt] = "0";
+      if (row[opt] === "" && !colTargets.includes(opt)) row[opt] = "0";
     }
 
     if (unitConversions.length > 0) {
@@ -979,11 +979,15 @@ export function ingestCsvOrText(
   // 2. JSON array / object
   if (/^[\[{]/.test(cleaned)) {
     const parsed = JSON.parse(cleaned);
-    const arr = Array.isArray(parsed) ? parsed : [parsed];
-    if (!arr.length || !arr.every((x) => x && typeof x === "object")) {
-      throw new Error("Expected JSON object or array of shipment objects.");
+    const arr = Array.isArray(parsed) ? parsed
+      : Object.hasOwn(parsed, "rows") ? parsed.rows : [parsed];
+    if (!Array.isArray(arr) || !arr.length ||
+        !arr.every((x) => x && typeof x === "object" && !Array.isArray(x))) {
+      throw new Error("Expected a shipment object, an array of shipments or a rows array.");
     }
     const headers = [...new Set(arr.flatMap((o) => Object.keys(o)))];
+    if (!headers.some((h) => Object.hasOwn(HEADER_ALIASES, normHeader(h))))
+      throw new Error("No shipment fields found. Use a rows array with fields such as eori, cn and mass.");
     const rows = arr.map((o) =>
       headers.map((h) => (o[h] == null ? "" : String(o[h]))),
     );
