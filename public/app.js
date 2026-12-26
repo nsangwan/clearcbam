@@ -354,18 +354,171 @@ function batchEditor() {
 function editor() {
   batchEditor();
   let rows = [],
+    metadata = [],
+    financeInputs = { etsPriceEur: "75", priceSource: "user_planning_scenario" },
+    declarationId = "decl-1",
+    declRevision = 1,
     index = 0,
     revision = 0,
     source = "auto",
     pro = false,
+    advisorRoomId = "",
+    advisorLoaded = false,
+    pendingUploadFile = null,
     timer,
     files = [];
   const result = $("#result"),
     status = $("#status"),
-    download = $("#export");
-  function load(list, i = 0, sample = -1, origin = "import") {
+    download = $("#export"),
+    financeCard = $("#financeCard"),
+    chaseBtn = $("#chaseBtn"),
+    chaseBox = $("#chaseBox"),
+    intakeSummary = $("#intakeSummary");
+
+  function currentSnapshot() {
+    return {
+      schemaVersion: 2,
+      declarationId,
+      revision: declRevision,
+      rows: rows.map((r) => ({ ...r })),
+      metadata: rows.map((_, i) => metadata[i] || { rowId: "row-" + (i + 1) }),
+      financeInputs: { ...financeInputs },
+      updatedAt: new Date().toISOString(),
+    };
+  }
+
+  function persistDeclarationIfUserData() {
+    if (source === "auto" || source === "preset" || !rows.length) return;
+    const snap = currentSnapshot();
+    fetch("/api/declaration", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ ...snap, expectedRevision: declRevision }),
+    })
+      .then(async (r) => {
+        const body = await r.json().catch(() => null);
+        if (r.ok && body?.declaration?.revision) {
+          declRevision = body.declaration.revision;
+        } else if (r.status === 409 && body?.declaration?.rows?.length) {
+          declarationId = body.declaration.declarationId || declarationId;
+          declRevision = body.declaration.revision;
+          load(
+            body.declaration.rows,
+            Math.min(index, body.declaration.rows.length - 1),
+            -1,
+            "import",
+            body.declaration.metadata,
+            body.declaration.financeInputs,
+            true,
+          );
+        }
+      })
+      .catch(() => {});
+  }
+
+  function renderFinanceCard(fin) {
+    if (!financeCard) return;
+    if (!fin) {
+      financeCard.hidden = true;
+      return;
+    }
+    financeCard.hidden = false;
+    financeCard.replaceChildren();
+    const head = make("div", "", financeCard);
+    head.className = "finance-head";
+    make("span", "2026 Definitive Cost & Scope · v" + fin.datasetVersion, head);
+    make(
+      "span",
+      fin.estimateStatus === "indicative_scenario"
+        ? "Scenario (€" + fin.etsPriceEur + "/t)"
+        : "Incomplete inputs",
+      head,
+    );
+
+    const addLine = (label, val) => {
+      const r = make("div", "", financeCard);
+      r.className = "finance-row";
+      make("span", label, r);
+      make("strong", val, r);
+    };
+
+    const rowFin = fin.rows?.[index];
+    if (rowFin?.annexIIScope) {
+      addLine(
+        "Annex II scope",
+        rowFin.annexIIScope === "direct_only"
+          ? "Direct emissions only"
+          : rowFin.annexIIScope === "electricity_mwh"
+            ? "Electricity (MWh)"
+            : "Direct + indirect",
+      );
+    }
+    addLine(
+      "Applicable surrender emissions",
+      fin.totalApplicableEmissions !== null
+        ? fmt(fin.totalApplicableEmissions) + " tCO₂e"
+        : "Incomplete inputs",
+    );
+    addLine(
+      "Free allocation adj. (Art. 31)",
+      fin.totalFreeAllocationAdjustment !== null
+        ? "−" + fmt(fin.totalFreeAllocationAdjustment) + " tCO₂e"
+        : "Incomplete inputs",
+    );
+    addLine(
+      "Indicative net CBAM liability",
+      fin.totalIndicativeNetLiabilityEur !== null
+        ? "€" + fmt(fin.totalIndicativeNetLiabilityEur)
+        : "Incomplete inputs",
+    );
+    if (fin.totalDefaultScenarioLiabilityEur !== null) {
+      addLine(
+        "EU default-value comparison",
+        "€" + fmt(fin.totalDefaultScenarioLiabilityEur),
+      );
+    }
+    if (fin.totalDefaultVsActualDeltaEur !== null) {
+      const deltaNum = Number(fin.totalDefaultVsActualDeltaEur);
+      addLine(
+        "Default vs. actual delta",
+        (deltaNum >= 0 ? "+€" : "−€") + fmt(Math.abs(deltaNum)),
+      );
+    }
+    if (Number(fin.totalClaimedCarbonCreditEur || 0) > 0) {
+      addLine(
+        "Claimed foreign carbon credit",
+        "€" + fmt(fin.totalClaimedCarbonCreditEur) +
+          (Number(fin.totalConfirmedCarbonCreditEur || 0) > 0
+            ? " (verified)"
+            : " (unverified — not deducted)"),
+      );
+    }
+    if (fin.threshold) {
+      addLine("Art. 2a 50t threshold", fin.threshold.status.replaceAll("_", " "));
+    }
+    if (Array.isArray(fin.missingInputs) && fin.missingInputs.length) {
+      const box = make("div", "", financeCard);
+      box.className = "finance-missing";
+      make("strong", "Missing inputs for full 2026 calculation: ", box);
+      make("span", fin.missingInputs.join("; "), box);
+    }
+  }
+
+  function load(
+    list,
+    i = 0,
+    sample = -1,
+    origin = "import",
+    metaList = null,
+    finInputs = null,
+    keepRevision = false,
+  ) {
     source = origin;
     rows = list;
+    metadata = Array.isArray(metaList)
+      ? metaList
+      : list.map((_, idx) => ({ rowId: "row-" + (idx + 1) }));
+    if (finInputs) financeInputs = { ...financeInputs, ...finInputs };
     index = i;
     document.querySelectorAll("[data-i]").forEach((b) => {
       const j = Number(b.dataset.i);
@@ -386,7 +539,11 @@ function editor() {
         ),
       );
       select.selectedIndex = i;
-      select.onchange = () => load(rows, select.selectedIndex);
+      select.onchange = () =>
+        load(rows, select.selectedIndex, -1, source, metadata, financeInputs, true);
+    }
+    if (window.ClearCBAMAdvisor?.notifyDeclarationChanged) {
+      window.ClearCBAMAdvisor.notifyDeclarationChanged();
     }
     refresh();
   }
@@ -400,6 +557,8 @@ function editor() {
     download.disabled = true;
     $("#pro").hidden = true;
     $("#ownData").hidden = true;
+    if (chaseBtn) chaseBtn.hidden = true;
+    if (chaseBox) chaseBox.hidden = true;
     status.textContent = "Checking…";
     status.className = "";
     $("#files").replaceChildren();
@@ -408,15 +567,24 @@ function editor() {
     files = [];
     timer = setTimeout(async () => {
       try {
-        const data = await api("/api/verify", rows, source);
+        const data = await api(
+          "/api/verify",
+          { rows, metadata, financeInputs },
+          source,
+        );
         if (id !== revision) return;
         result.replaceChildren();
+        renderFinanceCard(data.finance);
+        if (chaseBtn) chaseBtn.hidden = false;
         $("#pro").hidden = pro;
         const demo = source === "auto" || source === "preset";
         $("#ownData").hidden = !demo;
         download.classList.toggle("primary", !demo);
-        download.textContent = demo ? "Compile sample XML ↓" : "Compile XML ↓";
-        $("#proContext").textContent = "Export EU Registry XML for $29 (once), $99/yr (12 exports), or Pro for unlimited.";
+        download.textContent = demo
+          ? "Compile sample bundle ↓"
+          : "Compile Filing Bundle ↓";
+        $("#proContext").textContent =
+          "Export ClearCBAM XML draft, formula-live .xlsx audit workbook & management memo for $29 (once), $99/yr (12 exports), or Pro for unlimited.";
         const errors = data.results.flatMap((r, i) =>
           r.errors.map(
             (e) =>
@@ -430,6 +598,7 @@ function editor() {
           status.className = "bad";
           status.textContent = errors.length + " to review";
           errors.forEach((e) => (make("div", e, result).className = "error"));
+          persistDeclarationIfUserData();
           return;
         }
         status.textContent = (demo ? "Sample · " : "") + "✓ 22 / 22 passed";
@@ -480,8 +649,9 @@ function editor() {
           $("#proContext").textContent =
             "22/22 checks passed · " +
             fmt(data.total) +
-            " tCO₂e verified. Export EU Registry XML for $29 (once), $99/yr (12 exports), or Pro for unlimited.";
+            " tCO₂e verified. Export ClearCBAM XML draft, formula-live .xlsx workbook & memo for $29 once, $99/yr, or Pro.";
         download.disabled = false;
+        persistDeclarationIfUserData();
       } catch (e) {
         if (id === revision) {
           status.textContent = "Review";
@@ -494,10 +664,20 @@ function editor() {
   form.onsubmit = (e) => e.preventDefault();
   form.oninput = () => {
     source = "edit";
+    // P1-05: Direct factual edits invalidate prior verified_actual / carbonPriceVerified metadata
+    if (metadata[index]) {
+      if (metadata[index].emissionsBasis === "verified_actual") {
+        metadata[index].emissionsBasis = "supplier_unverified";
+      }
+      metadata[index].carbonPriceVerified = false;
+    }
     document.querySelectorAll(".selected").forEach((x) => {
       x.classList.remove("selected");
       x.setAttribute("aria-pressed", "false");
     });
+    if (window.ClearCBAMAdvisor?.notifyDeclarationChanged) {
+      window.ClearCBAMAdvisor.notifyDeclarationChanged();
+    }
     refresh();
   };
   document.querySelectorAll("[data-i]").forEach((btn) => {
@@ -509,7 +689,6 @@ function editor() {
     };
   });
   const start = Number($(".samples").dataset.start);
-  load([record[start]], 0, start, "auto");
   const panel = $("#import");
   function showImport(open) {
     panel.hidden = !open;
@@ -522,20 +701,110 @@ function editor() {
   $("#ownData").onclick = () => showImport(true);
   $("#upload").onclick = () => showImport(panel.hidden);
   if (location.pathname === "/cbam-xml-validator") showImport(true);
+
+  function renderIntakeSummary(report) {
+    if (!intakeSummary) return;
+    intakeSummary.hidden = false;
+    intakeSummary.replaceChildren();
+    make(
+      "strong",
+      "Intake triage (" + report.sourceFormat + ") · " + report.totalRowsDetected + " row(s) detected",
+      intakeSummary,
+    );
+    const pills = make("div", "", intakeSummary);
+    pills.className = "triage-pills";
+    const p1 = make("span", report.counts.inScope + " in-scope CBAM", pills);
+    p1.className = "triage-pill ok";
+    make("span", report.counts.exempt + " EU/exempt", pills).className = "triage-pill";
+    make("span", report.counts.outOfScope + " non-CBAM", pills).className = "triage-pill";
+    const p4 = make("span", report.counts.needsReview + " needs review", pills);
+    p4.className = "triage-pill" + (report.counts.needsReview ? " warn" : "");
+
+    if (report.normalizations?.length) {
+      make(
+        "p",
+        "Normalized: " + report.normalizations.slice(0, 3).join(" · "),
+        intakeSummary,
+      );
+    }
+    if (report.warnings?.length) {
+      make("p", "Notes: " + report.warnings.slice(0, 3).join(" · "), intakeSummary);
+    }
+    if (report.groups?.length > 1) {
+      const grpWrap = make("div", "", intakeSummary);
+      make("span", "Select declaration group: ", grpWrap);
+      const sel = make("select", "", grpWrap);
+      sel.setAttribute("aria-label", "Declaration group");
+      report.groups.forEach((g) =>
+        make(
+          "option",
+          (g.eori || "Missing EORI") +
+            " · " +
+            (g.period || "Missing period") +
+            " · " +
+            g.rows.length +
+            " items (" +
+            g.totalQuantity +
+            " " +
+            g.unit +
+            ")",
+          sel,
+        ),
+      );
+      sel.onchange = () => {
+        const g = report.groups[sel.selectedIndex];
+        if (g) load(g.rows, 0, -1, "import", g.metadata);
+      };
+    }
+  }
+
   $("#file").onchange = async (e) => {
-    const file = e.target.files[0];
+    // Snapshot FileList synchronously before any async step
+    const picked = Array.from(e.target.files || []);
+    const file = picked[0];
+    pendingUploadFile = null;
     if (!file) return;
     $("#issue").textContent = "";
-    if (file.size > 200000) {
-      $("#issue").textContent = "Choose a file under 200 KB.";
+    const lower = file.name.toLowerCase();
+    const isBinary =
+      lower.endsWith(".xlsx") ||
+      lower.endsWith(".xls") ||
+      lower.endsWith(".xlsm") ||
+      lower.endsWith(".pdf");
+    if (isBinary) {
+      if (file.size > 12 * 1024 * 1024) {
+        $("#issue").textContent = "Choose a workbook under 12 MB.";
+        return;
+      }
+      pendingUploadFile = file;
+      $("#raw").value = "";
+      $("#issue").textContent =
+        "Selected " + file.name + " (" + Math.round(file.size / 1024) + " KB). Click Load & verify records.";
+      return;
+    }
+    if (file.size > 2 * 1024 * 1024) {
+      $("#issue").textContent = "Choose a CSV or text file under 2 MB.";
       return;
     }
     try {
       const text = await file.text();
-      if (e.target.files[0] === file) $("#raw").value = text;
+      const trimmed = text.trim();
+      // P1-06 & P1-07: Route XML via #raw to /api/extract, and keep full File in pendingUploadFile for large CSV/JSON so >200KB files are NEVER truncated!
+      if (lower.endsWith(".xml") || trimmed.startsWith("<")) {
+        pendingUploadFile = null;
+        $("#raw").value = text;
+      } else {
+        pendingUploadFile = file;
+        $("#raw").value = text.length <= 50000 ? text : "";
+      }
+      $("#issue").textContent =
+        "Loaded " + file.name + " (" + Math.round(file.size / 1024) + " KB). Click Load & verify records.";
     } catch {
       $("#issue").textContent = "Could not read this file. Paste the records instead.";
     }
+  };
+  $("#raw").oninput = () => {
+    pendingUploadFile = null;
   };
   let importing = false;
   $("#parse").onclick = async () => {
@@ -543,9 +812,51 @@ function editor() {
     importing = true;
     $("#issue").textContent = "Reading…";
     try {
+      const rawText = $("#raw").value;
+      const locale = $("#intakeLocale")?.value || "auto";
+      const useAi = $("#ai").checked;
+
+      // Use /api/intake for binary files (.xlsx/.pdf) or large CSVs, unless XML or AI extraction is requested
+      const isXmlText = rawText.trim().startsWith("<");
+      if ((pendingUploadFile && !useAi && !isXmlText) || (rawText.trim() && !isXmlText && !useAi)) {
+        const fd = new FormData();
+        fd.append("locale", locale);
+        if (pendingUploadFile) fd.append("file", pendingUploadFile);
+        else fd.append("text", rawText);
+        const res = await fetch("/api/intake", {
+          method: "POST",
+          headers: isInternalSession() ? { "X-PiStack-Internal": "1" } : {},
+          body: fd,
+        });
+        const payload = await res.json();
+        if (!res.ok) throw Error(payload.error || "Unable to parse upload.");
+        const report = payload.report;
+        renderIntakeSummary(report);
+        pendingUploadFile = null;
+        if (report.groups?.length) {
+          const g = report.groups[0];
+          load(g.rows, 0, -1, "import", g.metadata);
+          $("#issue").textContent = "";
+          if (matchMedia("(max-width: 850px)").matches) $(".report").scrollIntoView();
+          return;
+        }
+        if (report.items?.length) {
+          load(
+            report.items.map((it) => it.row),
+            0,
+            -1,
+            "import",
+            report.items.map((it) => it.metadata),
+          );
+          $("#issue").textContent = "Loaded items requiring review — see triage notes above.";
+          return;
+        }
+        throw Error("No shipment rows found in uploaded file.");
+      }
+
       const data = await api("/api/extract", {
-        text: $("#raw").value,
-        ai: $("#ai").checked,
+        text: rawText,
+        ai: useAi,
       });
       load(data.rows);
       showImport(false);
@@ -559,16 +870,129 @@ function editor() {
       importing = false;
     }
   };
+
+  if (chaseBtn) {
+    chaseBtn.onclick = async () => {
+      if (!chaseBox) return;
+      chaseBtn.disabled = true;
+      try {
+        const res = await api("/api/deliverables/chase", {
+          rows,
+          metadata,
+          financeInputs,
+        });
+        chaseBox.hidden = false;
+        chaseBox.replaceChildren();
+        const pre = make("pre", res.supplierChaseTxt, chaseBox);
+        const copyBtn = make("button", "Copy follow-up email", chaseBox);
+        copyBtn.type = "button";
+        copyBtn.onclick = async () => {
+          try {
+            await navigator.clipboard.writeText(res.supplierChaseTxt);
+            copyBtn.textContent = "Copied";
+          } catch {
+            copyBtn.textContent = "Select text above to copy";
+          }
+        };
+        pre.scrollIntoView({ block: "nearest" });
+      } catch (e) {
+        chaseBox.hidden = false;
+        chaseBox.textContent = e.message;
+      } finally {
+        chaseBtn.disabled = false;
+      }
+    };
+  }
+
+  // Lazy-loaded CBAM Advisor Drawer (zero React bytes on cold load)
+  const openAdvisorBtn = $("#openAdvisor");
+  const advisorDrawer = $("#advisorDrawer");
+  function closeAdvisor() {
+    if (!advisorDrawer) return;
+    advisorDrawer.hidden = true;
+    openAdvisorBtn?.setAttribute("aria-expanded", "false");
+    openAdvisorBtn?.focus();
+  }
+  async function openAdvisor() {
+    if (!advisorDrawer) return;
+    advisorDrawer.hidden = false;
+    openAdvisorBtn?.setAttribute("aria-expanded", "true");
+    if (!advisorRoomId) {
+      await workspace().catch(() => {});
+    }
+    if (!advisorRoomId) {
+      advisorDrawer.textContent = "Workspace session unavailable. Reload the page to open the advisor.";
+      return;
+    }
+    if (!advisorLoaded) {
+      advisorDrawer.textContent = "Loading CBAM Advisor…";
+      await new Promise((resolve, reject) => {
+        const s = document.createElement("script");
+        s.type = "module";
+        s.src = "/chat-island.js?v=2026122601";
+        s.onload = resolve;
+        s.onerror = () => reject(new Error("Could not load advisor."));
+        document.head.append(s);
+      });
+      advisorLoaded = true;
+      advisorDrawer.replaceChildren();
+    }
+    window.ClearCBAMAdvisor?.mount(advisorDrawer, {
+      roomId: advisorRoomId,
+      getDeclaration: currentSnapshot,
+      onApplyDeclaration: (nextDecl) => {
+        declarationId = nextDecl.declarationId || declarationId;
+        declRevision = nextDecl.revision || declRevision + 1;
+        load(
+          nextDecl.rows,
+          Math.min(index, nextDecl.rows.length - 1),
+          -1,
+          "edit",
+          nextDecl.metadata,
+          nextDecl.financeInputs,
+          true,
+        );
+      },
+      onClose: closeAdvisor,
+    });
+  }
+  if (openAdvisorBtn) {
+    openAdvisorBtn.onclick = () => {
+      if (advisorDrawer?.hidden) openAdvisor().catch(() => {});
+      else closeAdvisor();
+    };
+  }
+
+  let hydratedInitial = false;
   async function workspace() {
     const w = await api("/api/workspace");
     pro = w.pro;
+    if (w.advisorRoomId) advisorRoomId = w.advisorRoomId;
+    if (!hydratedInitial) {
+      hydratedInitial = true;
+      if (w.savedDeclaration?.rows?.length) {
+        declarationId = w.savedDeclaration.declarationId || "decl-1";
+        declRevision = w.savedDeclaration.revision || 1;
+        load(
+          w.savedDeclaration.rows,
+          0,
+          -1,
+          "import",
+          w.savedDeclaration.metadata,
+          w.savedDeclaration.financeInputs,
+          true,
+        );
+      } else {
+        load([record[start]], 0, start, "auto");
+      }
+    }
     if (pro) $("#pro").hidden = true;
     $("#batchPro").hidden = pro;
     $("#quota").textContent = w.pro
-      ? "Pro · Unlimited XML exports"
+      ? "Pro · Unlimited filing bundle exports"
       : w.packs
-        ? w.packs + " XML export credit" + (w.packs === 1 ? "" : "s") + " available"
-        : "Free verification unlimited · XML export starts at $29 (or $99/yr)";
+        ? w.packs + " filing bundle credit" + (w.packs === 1 ? "" : "s") + " available"
+        : "Free verification unlimited · Filing bundle export starts at $29 (or $99/yr)";
     $("#certs").replaceChildren();
     w.certificates.forEach(
       (r) =>
@@ -582,10 +1006,25 @@ function editor() {
         }),
     );
   }
-  const refreshQuota = () => workspace().catch(() => ($("#quota").textContent = "Workspace unavailable"));
+  const refreshQuota = () =>
+    workspace().catch(() => {
+      if (!hydratedInitial) {
+        hydratedInitial = true;
+        load([record[start]], 0, start, "auto");
+      }
+      $("#quota").textContent = "Workspace unavailable";
+    });
   window.addEventListener("pack-ready", refreshQuota);
   window.addEventListener("focus", refreshQuota);
   refreshQuota();
+
+  function b64ToBlob(b64, mime) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return new Blob([bytes], { type: mime });
+  }
+
   download.onclick = async () => {
     if (importing) {
       $("#files").textContent = "Wait for the import to finish, then compile.";
@@ -594,29 +1033,58 @@ function editor() {
     const id = revision;
     download.disabled = true;
     $("#singlePanel").inert = true;
-    $("#files").textContent = "Compiling…";
+    $("#files").textContent = "Compiling filing bundle…";
     try {
-      const { xml, csv, ...audit } = await api(
+      const {
+        xml,
+        csv,
+        xlsxBase64,
+        memoHtml,
+        supplierChaseTxt,
+        ...audit
+      } = await api(
         "/api/export",
-        rows,
+        {
+          rows,
+          metadata,
+          financeInputs,
+          idempotencyKey: declarationId + "-rev-" + declRevision,
+        },
         source === "auto" ? "preset" : source,
       );
       if (id !== revision) return;
       $("#files").replaceChildren();
       if (!xml) throw Error("Check the declaration first.");
-      for (const [ext, body] of [
-        ["xml", xml],
-        ["csv", csv],
-        ["json", JSON.stringify(audit, null, 2)],
-      ]) {
-        const a = make("a", "↓ " + ext.toUpperCase(), $("#files"));
-        a.download = "clearcbam." + ext;
-        a.href = URL.createObjectURL(new Blob([body]));
+      const links = [
+        ["XML Draft", "clearcbam-draft.xml", new Blob([xml], { type: "application/xml" })],
+        ...(xlsxBase64
+          ? [[
+              "Audit Workbook (.xlsx)",
+              "clearcbam-audit-workbook.xlsx",
+              b64ToBlob(
+                xlsxBase64,
+                "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+              ),
+            ]]
+          : []),
+        ...(memoHtml
+          ? [["Audit Memo (.html)", "clearcbam-management-memo.html", new Blob([memoHtml], { type: "text/html" })]]
+          : []),
+        ...(supplierChaseTxt
+          ? [["Supplier Chase (.txt)", "clearcbam-supplier-chase.txt", new Blob([supplierChaseTxt], { type: "text/plain" })]]
+          : []),
+        ["CSV", "clearcbam.csv", new Blob([csv], { type: "text/csv" })],
+        ["Audit JSON", "clearcbam-audit.json", new Blob([JSON.stringify(audit, null, 2)], { type: "application/json" })],
+      ];
+      for (const [label, fname, blob] of links) {
+        const a = make("a", "↓ " + label, $("#files"));
+        a.download = fname;
+        a.href = URL.createObjectURL(blob);
         files.push(a.href);
       }
       if ($("#proContext"))
         $("#proContext").textContent =
-          "XML, CSV and audit JSON compiled. Need more exports? $29 once, $99/yr (12 exports), or Pro for unlimited.";
+          "Filing bundle compiled (ClearCBAM XML draft, formula-live .xlsx workbook, memo & CSV). Need more exports? $29 once, $99/yr (12 exports), or Pro.";
       refreshQuota();
     } catch (e) {
       if (id === revision) {

@@ -136,6 +136,20 @@ export class PolarLedger extends DurableObject<Env> {
     if (remaining <= 0) this.ctx.storage.kv.put("pack", "spent");
     return true;
   }
+  spendPackIdempotent(
+    idempotencyKey: string,
+  ): "spent" | "already_spent" | "empty" {
+    const kv = this.ctx.storage.kv;
+    const marker = "spend:" + idempotencyKey;
+    if (kv.get<boolean>(marker)) return "already_spent";
+    const { available } = this.packBalance();
+    if (available <= 0) return "empty";
+    const remaining = available - 1;
+    kv.put("credits", remaining);
+    if (remaining <= 0) kv.put("pack", "spent");
+    kv.put(marker, true);
+    return "spent";
+  }
 
   // Dedicated paid:<order> objects share the binding, never the subscription
   // alarm. Persist the first wakeup and dedup marker in one transaction.

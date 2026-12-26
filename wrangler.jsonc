@@ -29,11 +29,13 @@
     "bindings": [
       { "name": "POLAR_LEDGER", "class_name": "PolarLedger" },
       { "name": "CBAM_DO", "class_name": "CbamWorkspaceDO" },
+      { "name": "CbamAdvisorAgent", "class_name": "CbamAdvisorAgent" },
     ],
   },
   "migrations": [
     { "tag": "v1", "new_sqlite_classes": ["CbamWorkspaceDO"] },
     { "tag": "v2", "new_sqlite_classes": ["PolarLedger"] },
+    { "tag": "v3", "new_sqlite_classes": ["CbamAdvisorAgent"] },
   ],
   "vars": {
     "POLAR_PRODUCT_PRO": "84887905-9d86-48a0-b220-ac946a31dc88",

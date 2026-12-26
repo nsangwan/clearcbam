@@ -1,5 +1,7 @@
 import { captureRun } from "./evals";
 export { CbamWorkspaceDO } from "./workspace";
+export { CbamAdvisorAgent } from "./advisorAgent";
+import { getAgentByName } from "agents";
 import registry from "../server.json";
 import * as Sentry from "@sentry/cloudflare";
 import { createHash, createHmac, randomBytes } from "node:crypto";
@@ -20,6 +22,21 @@ import {
 } from "./verifier";
 import { compile, validateXML } from "./xmlCompiler";
 import {
+  calculateDeclarationFinance,
+  type DeclarationV2,
+  type FinanceInputs,
+  type RowMetadata,
+} from "./cbamFinance";
+import {
+  extractEmbeddedPdfText,
+  ingestCsvOrText,
+  ingestXlsx,
+  type LocaleHint,
+} from "./intake";
+import { MAX_XLSX_COMPRESSED_BYTES } from "./xlsxIntake";
+import { prepareExportBundle } from "./exportBundle";
+import { buildSupplierChasePack } from "./deliverables";
+import {
   normalizeMcpDeclarationArgs,
   normalizeMcpLookupArgs,
 } from "./mcpNormalize";
@@ -35,6 +52,7 @@ import {
 type Bindings = Env & PackBindings & {
   POLAR_WEBHOOK_SECRET?: string;
   OPS_EVAL_INGEST_TOKEN?: string;
+  ADVISOR_DISABLED?: string;
 };
 const base = "https://clearcbam.pistacks.com",
   key = "60d36106cfa14c2582b76bf2c9d2872f";
@@ -634,6 +652,133 @@ async function license(key: string, env: Env, db?: Stub) {
   await db?.activateLicense(record.id, until);
   return true;
 }
+async function readStreamBounded(
+  req: Request,
+  maxBytes: number,
+): Promise<Uint8Array | null> {
+  const declared = Number(req.headers.get("content-length"));
+  if (Number.isFinite(declared) && declared > maxBytes) return null;
+  const reader = req.body?.getReader();
+  if (!reader) return new Uint8Array(0);
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel().catch(() => undefined);
+      return null;
+    }
+    chunks.push(value);
+  }
+  const out = new Uint8Array(total);
+  let offset = 0;
+  for (const c of chunks) {
+    out.set(c, offset);
+    offset += c.byteLength;
+  }
+  return out;
+}
+
+async function handleIntakeRoute(req: Request, url: URL): Promise<Response> {
+  if (req.method !== "POST") return fail("Method not allowed", 405);
+  if (req.headers.has("origin") && req.headers.get("origin") !== url.origin) {
+    return fail("Invalid origin", 403);
+  }
+  const ctype = (req.headers.get("content-type") || "").toLowerCase();
+  const localeParam = (url.searchParams.get("locale") || "auto").toLowerCase();
+  const locale: LocaleHint =
+    localeParam === "eu" || localeParam === "en" ? localeParam : "auto";
+
+  try {
+    let bytes: Uint8Array | null;
+    let fileName = url.searchParams.get("filename") || "";
+    let effectiveLocale = locale;
+
+    if (ctype.includes("multipart/form-data")) {
+      const bounded = await readStreamBounded(
+        req,
+        MAX_XLSX_COMPRESSED_BYTES + 262_144,
+      );
+      if (!bounded) return fail("Upload exceeds the 12 MB limit.", 413);
+      const fd = await new Response(bounded as unknown as BodyInit, {
+        headers: { "content-type": req.headers.get("content-type") || "" },
+      }).formData();
+      const locField = String(fd.get("locale") || "").toLowerCase();
+      if (locField === "eu" || locField === "en") effectiveLocale = locField;
+      const fileEntry = fd.get("file");
+      if (fileEntry && typeof fileEntry === "object" && "arrayBuffer" in fileEntry) {
+        const f = fileEntry as File;
+        fileName = f.name || fileName;
+        if (f.size > MAX_XLSX_COMPRESSED_BYTES) {
+          return fail("Upload exceeds the 12 MB limit.", 413);
+        }
+        bytes = new Uint8Array(await f.arrayBuffer());
+      } else {
+        const textField = String(fd.get("text") || "");
+        bytes = new TextEncoder().encode(textField);
+      }
+    } else if (ctype.includes("application/json")) {
+      bytes = await readStreamBounded(req, 2 * 1024 * 1024);
+      if (!bytes) return fail("Payload exceeds 2 MB limit.", 413);
+      const parsed = JSON.parse(new TextDecoder("utf-8").decode(bytes));
+      fileName = String(parsed.fileName || fileName || "");
+      if (parsed.locale === "eu" || parsed.locale === "en") {
+        effectiveLocale = parsed.locale;
+      }
+      const report = ingestCsvOrText(String(parsed.text || ""), fileName, effectiveLocale);
+      return json({ report });
+    } else {
+      bytes = await readStreamBounded(req, MAX_XLSX_COMPRESSED_BYTES);
+      if (!bytes) return fail("Upload exceeds the 12 MB limit.", 413);
+    }
+
+    if (!bytes || bytes.byteLength === 0) {
+      return fail("Uploaded file is empty.", 400);
+    }
+
+    const lowerName = fileName.toLowerCase();
+    const isZipMagic =
+      bytes.byteLength >= 4 && bytes[0] === 0x50 && bytes[1] === 0x4b;
+    const isOleMagic =
+      bytes.byteLength >= 4 &&
+      bytes[0] === 0xd0 &&
+      bytes[1] === 0xcf &&
+      bytes[2] === 0x11 &&
+      bytes[3] === 0xe0;
+    const isPdfMagic =
+      bytes.byteLength >= 5 &&
+      new TextDecoder().decode(bytes.subarray(0, 5)) === "%PDF-";
+
+    if (lowerName.endsWith(".xlsx") || lowerName.endsWith(".xlsm") || lowerName.endsWith(".xls") || isZipMagic || isOleMagic) {
+      const report = ingestXlsx(bytes, fileName || "workbook.xlsx", effectiveLocale);
+      return json({ report });
+    }
+
+    if (bytes.byteLength > 2 * 1024 * 1024) {
+      return fail("Text, CSV, and PDF uploads are limited to 2 MB.", 413);
+    }
+
+    if (lowerName.endsWith(".pdf") || isPdfMagic) {
+      const { text, warnings } = extractEmbeddedPdfText(bytes);
+      const report = ingestCsvOrText(text, fileName || "document.pdf", effectiveLocale);
+      report.sourceFormat = "pdf-text";
+      report.warnings.unshift(...warnings);
+      return json({ report });
+    }
+
+    const text = new TextDecoder("utf-8").decode(bytes);
+    const report = ingestCsvOrText(text, fileName || "upload.csv", effectiveLocale);
+    return json({ report });
+  } catch (err) {
+    return fail(
+      err instanceof Error ? err.message : "Could not parse uploaded file.",
+      400,
+    );
+  }
+}
+
 async function route(
   req: Request,
   env: Bindings,
@@ -647,14 +792,22 @@ async function route(
   const db = env.CBAM_DO.getByName(workspace);
   const plain = (s: string, type = "text/plain") =>
     new Response(s, { headers: { "content-type": type + "; charset=utf-8" } });
+  if (p === "/api/intake") return handleIntakeRoute(req, url);
   if (
-    post &&
+    (post || req.method === "DELETE") &&
     req.headers.has("origin") &&
     req.headers.get("origin") !== url.origin
   )
     return fail("Invalid origin", 403);
   if (req.method === "OPTIONS" && p === "/.well-known/mcp/server-card.json")
     return new Response(null, { status: 204, headers: serverCardCors });
+  if (p === "/api/declaration" && req.method === "DELETE") {
+    await db.clearDeclaration();
+    const roomId = await db.advisorRoomId(workspace);
+    const agent = await getAgentByName(env.CbamAdvisorAgent, roomId);
+    await agent.clearDeclarationState();
+    return json({ ok: true });
+  }
   if (
     (!post && !["GET", "HEAD"].includes(req.method)) ||
     (!post && p === "/mcp")
@@ -762,7 +915,7 @@ async function route(
   if (
     post &&
     auth !== null &&
-    ["/mcp", "/api/export", "/api/extract"].includes(p)
+    ["/mcp", "/api/export", "/api/export/bundle", "/api/extract"].includes(p)
   ) {
     if (!bearer || !(await license(bearer, env, db)))
       return fail("Invalid Polar license", 401);
@@ -828,6 +981,8 @@ async function route(
       return json({
         ...(await db.status()),
         certificates: await db.certificates(),
+        advisorRoomId: await db.advisorRoomId(workspace),
+        savedDeclaration: await db.loadDeclaration(),
       });
     if (Object.hasOwn(routes, p))
       return plain(
@@ -946,10 +1101,87 @@ async function route(
       "Use template CSV, JSON, ClearCBAM XML or key: value lines. AI accepts up to 5 KB.",
     );
   }
-  if (post && ["/api/verify", "/api/export", "/api/invite"].includes(p)) {
+  if (post && p === "/api/declaration") {
+    try {
+      const rows = normalize(data.rows ?? data);
+      const metadata: RowMetadata[] = rows.map(
+        (_, i) => data.metadata?.[i] ?? { rowId: `row-${i + 1}` },
+      );
+      const snapshot: DeclarationV2 = {
+        schemaVersion: 2,
+        declarationId: String(data.declarationId || "decl-1").slice(0, 64),
+        revision: Math.max(1, Math.floor(Number(data.revision) || 1)),
+        rows,
+        metadata,
+        financeInputs: {
+          etsPriceEur: String(data.financeInputs?.etsPriceEur || "75"),
+          priceSource:
+            data.financeInputs?.priceSource === "ec_quarterly_published"
+              ? "ec_quarterly_published"
+              : "user_planning_scenario",
+          effectiveQuarter: data.financeInputs?.effectiveQuarter,
+          correctionFactor: data.financeInputs?.correctionFactor,
+          ytdCoveredTonnes: data.financeInputs?.ytdCoveredTonnes,
+          fullYearComplete: Boolean(data.financeInputs?.fullYearComplete),
+        },
+        updatedAt: new Date().toISOString(),
+      };
+      const expectedRevision =
+        typeof data.expectedRevision === "number"
+          ? data.expectedRevision
+          : undefined;
+      const saveRes = await db.saveDeclaration(snapshot, expectedRevision);
+      if (saveRes.conflict) {
+        return json(
+          {
+            error: "Declaration was updated in another tab. Refreshing latest revision.",
+            declaration: saveRes.current,
+          },
+          409,
+        );
+      }
+      return json({ ok: true, declaration: saveRes.current });
+    } catch {
+      return fail("Invalid declaration payload.");
+    }
+  }
+  if (post && p === "/api/deliverables/chase") {
+    try {
+      const rawRows = Array.isArray(data) ? data : data.rows ?? data;
+      const rows = normalize(rawRows);
+      const metadata: RowMetadata[] = rows.map(
+        (_, i) => (!Array.isArray(data) ? data.metadata?.[i] : undefined) ?? { rowId: `row-${i + 1}` },
+      );
+      const financeInputs: FinanceInputs = {
+        etsPriceEur: (!Array.isArray(data) && data.financeInputs?.etsPriceEur) || "75",
+        priceSource:
+          !Array.isArray(data) && data.financeInputs?.priceSource === "ec_quarterly_published"
+            ? "ec_quarterly_published"
+            : "user_planning_scenario",
+      };
+      const finance = calculateDeclarationFinance(rows, metadata, financeInputs);
+      return json({ supplierChaseTxt: buildSupplierChasePack(rows, finance) });
+    } catch {
+      return fail("Send valid declaration rows to draft a supplier follow-up.");
+    }
+  }
+  if (
+    post &&
+    ["/api/verify", "/api/export", "/api/export/bundle", "/api/invite"].includes(p)
+  ) {
+    const isEnvelope =
+      data && !Array.isArray(data) && typeof data === "object" && Array.isArray(data.rows);
+    const rawRowsInput = isEnvelope ? data.rows : data;
+    const rawMetadata: RowMetadata[] | undefined = isEnvelope
+      ? data.metadata
+      : undefined;
+    const rawFinanceInputs: Partial<FinanceInputs> | undefined = isEnvelope
+      ? data.financeInputs
+      : undefined;
+
     let rows: Row[], report;
     try {
-      rows = normalize(data);
+      rows = normalize(rawRowsInput);
       report = compile(rows);
     } catch {
       return fail(
@@ -975,11 +1207,41 @@ async function route(
           (await db.invite(rows[0])),
       });
     }
+    const isExportRoute = p === "/api/export" || p === "/api/export/bundle";
+    const metadata: RowMetadata[] = rows.map(
+      (_, i) => rawMetadata?.[i] ?? { rowId: `row-${i + 1}` },
+    );
+    const financeInputs: FinanceInputs = {
+      etsPriceEur: rawFinanceInputs?.etsPriceEur || "75",
+      priceSource:
+        rawFinanceInputs?.priceSource === "ec_quarterly_published"
+          ? "ec_quarterly_published"
+          : "user_planning_scenario",
+      effectiveQuarter: rawFinanceInputs?.effectiveQuarter,
+      correctionFactor: rawFinanceInputs?.correctionFactor,
+      ytdCoveredTonnes: rawFinanceInputs?.ytdCoveredTonnes,
+      fullYearComplete: rawFinanceInputs?.fullYearComplete,
+    };
+    const finance = calculateDeclarationFinance(rows, metadata, financeInputs);
+
     const preset =
       rows.length === 1
         ? samples.findIndex((s) => fields.every((k) => s[k] === rows[0][k]))
         : -1;
-    const sampleOnly = rows.every(isSampleRow);
+    const clientIdempotencyKey =
+      req.headers.get("idempotency-key")?.trim() ||
+      (isEnvelope && typeof data.idempotencyKey === "string"
+        ? data.idempotencyKey.trim()
+        : undefined);
+    const bundle = isExportRoute
+      ? prepareExportBundle(workspace, {
+          rows,
+          metadata: rawMetadata,
+          financeInputs,
+          clientIdempotencyKey,
+        })
+      : null;
+    const sampleOnly = bundle ? bundle.sampleOnly : rows.every(isSampleRow);
     const stage = sampleOnly ? "sample_run" : "real_run";
     const source = req.headers.get("x-cbam-source");
     const pagePath = req.headers.get("x-cbam-page") || "";
@@ -998,15 +1260,16 @@ async function route(
       emitOpsEvent(ctx, { kind: "funnel", stage, route: p, context });
     reportFailures(ctx, p, context, report.results);
     if (!sampleOnly && report.xml) {
-      if (p === "/api/export" && !(await db.reserve()))
+      if (isExportRoute && !(await db.reserveBundle(bundle!.idempotencyKey)))
         return json(
           {
             error:
-              "EU Registry XML export requires a paid plan. Verification is free and unlimited. Choose $29 (1 export), $99 (12 exports / 12 months), or $149/mo Pro.",
+              "Filing bundle export requires a paid plan. Verification is free and unlimited. Choose $29 (1 export), $99 (12 exports / 12 months), or $149/mo Pro.",
             results: report.results,
             total: report.total,
             mass: report.mass,
             unit: report.unit,
+            finance,
             upgrade: packOffer,
             pass: passOffer,
             repairHint: packHint,
@@ -1028,15 +1291,25 @@ async function route(
         context,
       });
     }
-    if (p === "/api/export" && report.xml) {
+    if (isExportRoute && report.xml && bundle) {
       captureRun(ctx, req, started, sampleOnly, rows, report);
-      return json({ ...report, rows });
+      return json({
+        ...report,
+        rows,
+        finance: bundle.finance,
+        xmlDigestSha256: bundle.xmlDigestSha256,
+        xlsxBase64: bundle.xlsxBase64,
+        memoHtml: bundle.memoHtml,
+        memoMarkdown: bundle.memoMarkdown,
+        supplierChaseTxt: bundle.supplierChaseTxt,
+      });
     }
     const verification = {
       results: report.results,
       total: report.total,
       mass: report.mass,
       unit: report.unit,
+      finance,
     };
     captureRun(ctx, req, started, sampleOnly, rows, verification);
     return json(verification);
@@ -1076,11 +1349,14 @@ const handler = {
       });
     }
     const anonymousExport = !cookie && !req.headers.has("authorization") &&
-      req.method === "POST" && url.pathname === "/api/export";
+      req.method === "POST" &&
+      (url.pathname === "/api/export" || url.pathname === "/api/export/bundle");
     const secret = cookie || randomBytes(32).toString("hex");
     const id = hash(
       req.headers.has("authorization") &&
-        ["/mcp", "/api/export", "/api/extract"].includes(url.pathname)
+        ["/mcp", "/api/export", "/api/export/bundle", "/api/extract"].includes(
+          url.pathname,
+        )
         ? "bearer:" + req.headers.get("authorization")!.replace(/^Bearer /i, "")
         : url.pathname === "/mcp"
           ? "mcp:" + req.headers.get("cf-connecting-ip")
@@ -1088,6 +1364,59 @@ const handler = {
             ? "export:" + req.headers.get("cf-connecting-ip")
             : secret,
     );
+
+    // Dedicated authenticated /agents/* handler (F07): allowlist ONLY cbam-advisor-agent/{roomId}
+    if (url.pathname.startsWith("/agents/")) {
+      const m = /^\/agents\/cbam-advisor-agent\/([a-f0-9]{32})(?:\/.*)?$/.exec(
+        url.pathname,
+      );
+      if (!m) return fail("Not found", 404);
+      const requestedRoom = m[1];
+      const isWsUpgrade =
+        req.headers.get("upgrade")?.toLowerCase() === "websocket";
+      const isStateChanging = !["GET", "HEAD"].includes(req.method);
+      const originHeader = req.headers.get("origin");
+      const secFetchSite = req.headers.get("sec-fetch-site");
+
+      if (isWsUpgrade || isStateChanging) {
+        if (!originHeader || originHeader !== url.origin) {
+          return fail("Invalid origin", 403);
+        }
+      } else {
+        // Authenticated read-only GET (e.g. /get-messages): reject mismatched Origin;
+        // allow absent Origin when same-origin or non-browser client.
+        if (originHeader && originHeader !== url.origin) {
+          return fail("Invalid origin", 403);
+        }
+        if (
+          secFetchSite &&
+          secFetchSite !== "same-origin" &&
+          secFetchSite !== "none"
+        ) {
+          return fail("Cross-site request blocked", 403);
+        }
+      }
+
+      if (!cookie) return fail("Workspace session required", 403);
+      const expectedRoom = await env.CBAM_DO.getByName(id).advisorRoomId(id);
+      if (requestedRoom !== expectedRoom) {
+        return fail("Forbidden advisor room", 403);
+      }
+
+      const agent = await getAgentByName(env.CbamAdvisorAgent, requestedRoom);
+      const clientIp = req.headers.get("cf-connecting-ip") || "unknown";
+      const ipHash = hash("advisor-ip:" + clientIp).slice(0, 32);
+      await agent.setAuthContext(id, ipHash);
+      const agentRes = await agent.fetch(req);
+      // Preserve WebSocket upgrade responses untouched (do not mutate immutable headers)
+      if (agentRes.status === 101 || (agentRes as { webSocket?: unknown }).webSocket) {
+        return agentRes;
+      }
+      const wrapped = new Response(agentRes.body, agentRes);
+      wrapped.headers.set("cache-control", "private, no-store, no-transform");
+      wrapped.headers.set("referrer-policy", "no-referrer");
+      return wrapped;
+    }
     const res = await route(
       req,
       env,
@@ -1124,9 +1453,11 @@ const handler = {
     if (!isServerCard)
       res.headers.set("cache-control", "private, no-store, no-transform");
     res.headers.set("referrer-policy", "no-referrer");
+    const wsConnectSrc =
+      url.protocol === "http:" ? `ws://${url.host} wss://${url.host}` : `wss://${url.host}`;
     res.headers.set(
       "content-security-policy",
-      "default-src 'self'; script-src 'self' https://static.cloudflareinsights.com https://ops.pistacks.com https://*.ingest.de.sentry.io; connect-src 'self' https://cloudflareinsights.com https://ops.pistacks.com https://*.ingest.de.sentry.io; frame-ancestors 'none'; base-uri 'none'; object-src 'none'",
+      `default-src 'self'; script-src 'self' https://static.cloudflareinsights.com https://ops.pistacks.com https://*.ingest.de.sentry.io; connect-src 'self' ${wsConnectSrc} https://cloudflareinsights.com https://ops.pistacks.com https://*.ingest.de.sentry.io; frame-ancestors 'none'; base-uri 'none'; object-src 'none'`,
     );
     return res;
   },
@@ -1137,6 +1468,20 @@ const monitored = Sentry.withSentry(
     tracesSampleRate: 1.0,
     beforeSend(event) {
       delete event.request;
+      if (event.breadcrumbs) {
+        event.breadcrumbs = event.breadcrumbs.map((b) => ({
+          ...b,
+          message: b.message ? "[redacted]" : undefined,
+          data: undefined,
+        }));
+      }
+      if (event.extra) {
+        for (const k of Object.keys(event.extra)) {
+          if (/cookie|eori|proof|message|token|secret|declaration/i.test(k)) {
+            delete event.extra[k];
+          }
+        }
+      }
       return event;
     },
   }),

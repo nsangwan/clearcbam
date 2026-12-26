@@ -1,6 +1,7 @@
 import { licensed } from "./polar";
 import { DurableObject } from "cloudflare:workers";
 import type { Row } from "./verifier";
+import type { DeclarationV2 } from "./cbamFinance";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 export class CbamWorkspaceDO extends DurableObject<Env> {
   private sql = this.ctx.storage.sql;
@@ -152,6 +153,92 @@ export class CbamWorkspaceDO extends DurableObject<Env> {
       this.set(month, String(used + 1));
     }
     return true;
+  }
+  async reserveBundle(idempotencyKey: string, licenseOnly = false) {
+    // P1-10: Universal completed reservation check before branching on current entitlement
+    const doneKey = "export_done:" + idempotencyKey;
+    if (this.get(doneKey)) return true;
+
+    const { month, pro, used } = this.usage(
+      await this.hasLicense(),
+      licenseOnly,
+    );
+    if (pro) {
+      this.set(doneKey, "pro");
+      this.set(month, String(used + 1));
+      return true;
+    }
+    if (licenseOnly) return false;
+
+    const intentKey = "export_intent:" + idempotencyKey;
+    const existingPack = this.get(intentKey);
+    if (existingPack) {
+      const outcome = await this.env.POLAR_LEDGER.getByName(
+        existingPack,
+      ).spendPackIdempotent(idempotencyKey);
+      if (outcome === "spent" || outcome === "already_spent") {
+        this.set(doneKey, existingPack);
+        return true;
+      }
+      this.sql.exec("DELETE FROM state WHERE k=?", intentKey);
+    }
+
+    for (const { k } of this.sql
+      .exec<{ k: string }>(
+        "SELECT k FROM state WHERE k LIKE 'pack:%' ORDER BY rowid",
+      )
+      .toArray()) {
+      this.set(intentKey, k);
+      const outcome = await this.env.POLAR_LEDGER.getByName(
+        k,
+      ).spendPackIdempotent(idempotencyKey);
+      if (outcome === "spent" || outcome === "already_spent") {
+        this.set(doneKey, k);
+        return true;
+      }
+      this.sql.exec("DELETE FROM state WHERE k=?", k);
+      this.sql.exec("DELETE FROM state WHERE k=?", intentKey);
+    }
+    return false;
+  }
+  advisorRoomId(workspace: string) {
+    return createHmac("sha256", this.get("secret")!)
+      .update("advisor:" + workspace)
+      .digest("hex")
+      .slice(0, 32);
+  }
+  saveDeclaration(snapshot: DeclarationV2, expectedRevision?: number) {
+    const existing = this.loadDeclaration();
+    if (
+      existing &&
+      existing.declarationId === snapshot.declarationId &&
+      expectedRevision !== existing.revision
+    ) {
+      return { conflict: true as const, current: existing };
+    }
+    const nextRevision =
+      existing && existing.declarationId === snapshot.declarationId
+        ? existing.revision + 1
+        : 1;
+    const saved: DeclarationV2 = {
+      ...snapshot,
+      revision: nextRevision,
+      updatedAt: new Date().toISOString(),
+    };
+    this.set("declaration_v2", JSON.stringify(saved));
+    return { conflict: false as const, current: saved };
+  }
+  loadDeclaration(): DeclarationV2 | null {
+    const raw = this.get("declaration_v2");
+    if (!raw) return null;
+    try {
+      return JSON.parse(raw) as DeclarationV2;
+    } catch {
+      return null;
+    }
+  }
+  clearDeclaration() {
+    this.sql.exec("DELETE FROM state WHERE k='declaration_v2'");
   }
   private sign(id: string) {
     return createHmac("sha256", this.get("secret")!).update(id).digest("hex");
