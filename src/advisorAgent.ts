@@ -720,10 +720,16 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
 
         propose_declaration_update: tool({
           description:
-            "Propose a human-in-the-loop update to the active declaration (creates a Confirm/Dismiss proposal card; never mutates automatically). Changing factual fields invalidates prior verification assumptions until re-verified.",
+            "Propose a human-in-the-loop update to the active declaration (creates a Confirm/Dismiss proposal card; never mutates automatically). Allowed fields: productionRoute, etsPriceEur, precursorDirectEmissions, precursorSefa, cn, origin, mass, direct, electricity, gridFactor, operator, installation.",
           inputSchema: z.object({
-            rowIndex: z.union([z.number(), z.string()]).optional().describe("0-based row index (default 0)"),
-            field: z.enum([
+            rowIndex: z.string().optional().describe("0-based row index as string, e.g. '0'"),
+            field: z.string().describe("Field name to update, e.g. 'productionRoute' or 'etsPriceEur'"),
+            value: z.string().describe("Proposed value in human units, e.g. 'EAF' or '80'"),
+            title: z.string().optional().describe("Short action card title"),
+            rationale: z.string().optional().describe("Concise explanation of why this change is proposed"),
+          }),
+          execute: async ({ rowIndex, field, value, title, rationale }) => {
+            const ALLOWED_FIELDS = new Set<ProposalPatch["field"]>([
               "productionRoute",
               "etsPriceEur",
               "precursorDirectEmissions",
@@ -736,12 +742,11 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
               "gridFactor",
               "operator",
               "installation",
-            ]),
-            value: z.union([z.string(), z.number()]).describe("Proposed value in human units (e.g. 'EAF', '80', '1.25')"),
-            title: z.string().optional().describe("Short action card title"),
-            rationale: z.string().optional().describe("Concise explanation of why this change is proposed"),
-          }),
-          execute: async ({ rowIndex, field, value, title, rationale }) => {
+            ]);
+            if (!ALLOWED_FIELDS.has(field as ProposalPatch["field"])) {
+              return { ok: false, error: `Field "${field}" is not allowlisted for proposals.` };
+            }
+            const typedField = field as ProposalPatch["field"];
             const parsedIdx = Number(rowIndex ?? 0);
             const idx = Number.isInteger(parsedIdx) && parsedIdx >= 0 ? parsedIdx : 0;
             const decl = self.state.declaration;
@@ -752,10 +757,10 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
             const patch: ProposalPatch = {
               rowIndex: idx,
               rowId,
-              field,
+              field: typedField,
               value: String(value).trim(),
               rationale: String(rationale || "Requested scenario or declaration update").trim().slice(0, 400),
-              category: FACTUAL_FIELDS.has(field)
+              category: FACTUAL_FIELDS.has(typedField)
                 ? "factual_correction"
                 : "scenario_modeling",
             };
