@@ -722,7 +722,7 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
           description:
             "Propose a human-in-the-loop update to the active declaration (creates a Confirm/Dismiss proposal card; never mutates automatically). Changing factual fields invalidates prior verification assumptions until re-verified.",
           inputSchema: z.object({
-            rowIndex: z.number().optional().describe("0-based row index (default 0)"),
+            rowIndex: z.union([z.number(), z.string()]).optional().describe("0-based row index (default 0)"),
             field: z.enum([
               "productionRoute",
               "etsPriceEur",
@@ -737,12 +737,13 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
               "operator",
               "installation",
             ]),
-            value: z.string().describe("Proposed value in human units (e.g. 'EAF', '80', '1.25')"),
+            value: z.union([z.string(), z.number()]).describe("Proposed value in human units (e.g. 'EAF', '80', '1.25')"),
             title: z.string().optional().describe("Short action card title"),
             rationale: z.string().optional().describe("Concise explanation of why this change is proposed"),
           }),
           execute: async ({ rowIndex, field, value, title, rationale }) => {
-            const idx = typeof rowIndex === "number" && Number.isInteger(rowIndex) && rowIndex >= 0 ? rowIndex : 0;
+            const parsedIdx = Number(rowIndex ?? 0);
+            const idx = Number.isInteger(parsedIdx) && parsedIdx >= 0 ? parsedIdx : 0;
             const decl = self.state.declaration;
             if (!decl || !decl.rows[idx]) {
               return { ok: false, error: "Target row does not exist in active declaration." };
