@@ -674,7 +674,7 @@ it("offers Wise without a pass99 binding and redirects configured pass99 checkou
     POLAR_PACK29_PRODUCT_ID: "test-pack",
   });
   expect(start.status).toBe(307);
-  expect(start.headers.get("location")).toMatch(/^https:\/\/buy\.polar\.sh\/test-pass99\?reference_id=[a-f0-9]{64}$/);
+  expect(start.headers.get("location")).toMatch(/^https:\/\/buy\.polar\.sh\/test-pass99\?reference_id=[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
   // Reject cross-product collision with pack29
   const collided = await runWorker("/checkout/pass99", {}, {
     POLAR_PASS99_URL: "https://buy.polar.sh/test-pack",
@@ -694,7 +694,7 @@ it("offers Wise without a pack binding and sends configured checkout to Polar", 
     POLAR_PACK29_URL: "https://buy.polar.sh/test-pack", POLAR_PACK29_PRODUCT_ID: "test-pack",
   });
   expect(start.status).toBe(307);
-  expect(start.headers.get("location")).toMatch(/^https:\/\/buy\.polar\.sh\/test-pack\?reference_id=[a-f0-9]{64}$/);
+  expect(start.headers.get("location")).toMatch(/^https:\/\/buy\.polar\.sh\/test-pack\?reference_id=[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
   const id = crypto.randomUUID();
   const returned = await runWorker("/?checkout=success&checkout_id=" + id, {
     headers: { cookie: "__Secure-clearcbam_return=alias" },

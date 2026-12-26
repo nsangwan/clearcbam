@@ -45,7 +45,7 @@ export function validatePolarCheckoutUrl(value: unknown): string | null {
 
 export function buildWorkspaceCheckoutUrl(
   env: Env,
-  workspace: string,
+  reference: string,
   plan: "pro" | "pack29" | "pass99",
 ): string | null {
   const urlKey =
@@ -79,9 +79,8 @@ export function buildWorkspaceCheckoutUrl(
     )
       return null;
   }
-  if (!workspace) return validated;
   const url = new URL(validated);
-  url.searchParams.set("reference_id", workspace);
+  url.searchParams.set("reference_id", reference);
   return url.href;
 }
 

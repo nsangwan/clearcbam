@@ -21,7 +21,9 @@ export async function findPackDetails(env: Env, id: string) {
   if (!receiptId(id)) return;
   const order =
     (await env.POLAR_LEDGER.getByName("checkout:" + id).target()) ?? id;
-  const balance = await env.POLAR_LEDGER.getByName("pack:" + order).packBalance();
+  const balance = await env.POLAR_LEDGER.getByName(
+    "pack:" + order,
+  ).packBalance();
   if (balance.available > 0) return { order, ...balance };
 }
 
@@ -96,8 +98,7 @@ export class PolarLedger extends DurableObject<Env> {
       if (state === "paid") {
         kv.put("credits", totalCredits);
         kv.put("plan", totalCredits > 1 ? "pass99" : "pack29");
-        if (ttlMs != null && ttlMs > 0)
-          kv.put("expiresAt", Date.now() + ttlMs);
+        if (ttlMs != null && ttlMs > 0) kv.put("expiresAt", Date.now() + ttlMs);
         else kv.delete("expiresAt");
       } else if (state === "refunded") {
         kv.put("credits", 0);
@@ -153,11 +154,13 @@ export class PolarLedger extends DurableObject<Env> {
 
   // Dedicated paid:<order> objects share the binding, never the subscription
   // alarm. Persist the first wakeup and dedup marker in one transaction.
-  async queuePaid(order: string) {
+  async queuePaid(order: string, totalAmountCents: number) {
+    if (!validId(order) || !positiveCents(totalAmountCents)) return;
     await this.ctx.storage.transaction(async (tx) => {
       if (await tx.get("delivery")) return;
       await tx.put("delivery", {
         attempts: 0,
+        totalAmountCents,
         key: createHash("sha256").update(order).digest("hex"),
       });
       await tx.setAlarm(Date.now() + 1000);
@@ -167,9 +170,18 @@ export class PolarLedger extends DurableObject<Env> {
   async alarm() {
     const storage = this.ctx.storage;
     const delivery = storage.kv.get<
-      { attempts: number; key?: string } | "sent"
+      { attempts: number; key?: string; totalAmountCents?: number } | "sent"
     >("delivery");
     if (!delivery || delivery === "sent") return;
+    // Older alarms have no verified gross total. Allow a qualified replay.
+    if (
+      !delivery.key ||
+      !/^[a-f0-9]{64}$/.test(delivery.key) ||
+      !positiveCents(delivery.totalAmountCents)
+    ) {
+      storage.kv.delete("delivery");
+      return;
+    }
     // Arm before network I/O so even an interrupted attempt has a retry.
     const delay = Math.min(3600, 30 * 2 ** delivery.attempts);
     storage.kv.put("delivery", {
@@ -185,13 +197,14 @@ export class PolarLedger extends DurableObject<Env> {
         headers: {
           "content-type": "application/json",
           "user-agent": "ClearCBAM/1.0",
-          // Preserve the original key for retries queued before this release.
-          "idempotency-key": delivery.key ?? this.ctx.id.toString(),
+          "idempotency-key": delivery.key,
         },
         body: JSON.stringify({
           app: "clearcbam",
           kind: "funnel",
           stage: "checkout_paid",
+          order_id: delivery.key,
+          totalAmountCents: delivery.totalAmountCents,
           isBot: false,
           route: "/api/webhooks/polar",
           context: "order.paid",
@@ -304,6 +317,58 @@ export class PolarLedger extends DurableObject<Env> {
 const validId = (id: unknown): id is string =>
   typeof id === "string" && /^[A-Za-z0-9_-]{1,128}$/.test(id);
 
+const positiveCents = (value: unknown): value is number =>
+  typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+
+// Inspect signed markers locally. Never forward webhook metadata to Ops.
+function excludedPayment(fields: Record<string, unknown> | undefined) {
+  for (const [name, value] of Object.entries(fields ?? {})) {
+    const key = name.replace(/[_-]/g, "").toLowerCase();
+    if (
+      /^(is)?(internal|sandbox|test|testing|preview|synthetic)(mode)?$/.test(
+        key,
+      ) &&
+      value !== false &&
+      value !== 0 &&
+      value !== "0" &&
+      value !== "false"
+    )
+      return true;
+    if (
+      /^(is)?(live|livemode|paid)$/.test(key) &&
+      value !== true &&
+      value !== 1 &&
+      value !== "1" &&
+      value !== "true"
+    )
+      return true;
+    if (
+      ["amount", "amountcents", "totalamount", "totalamountcents"].includes(
+        key,
+      ) &&
+      !positiveCents(value)
+    )
+      return true;
+    if (
+      ["environment", "env", "source", "mode"].includes(key) &&
+      typeof value === "string" &&
+      /(?:^|[^a-z0-9])(sandbox|test|testing|preview|qa|synthetic|internal|smoke|mock|staging|local|dev|development)(?:$|[^a-z0-9])/i.test(
+        value,
+      )
+    )
+      return true;
+  }
+  return false;
+}
+
+// New checkouts carry opaque references. Existing subscriptions still carry
+// the original workspace hash and must continue to renew and revoke.
+async function workspaceFor(env: Env, ref: unknown) {
+  if (receiptId(ref))
+    return env.POLAR_LEDGER.getByName("reference:" + ref).target();
+  if (typeof ref === "string" && /^[a-f0-9]{64}$/.test(ref)) return ref;
+}
+
 export async function polarWebhook(
   req: Request,
   env: Env & PackBindings & { POLAR_WEBHOOK_SECRET?: string },
@@ -382,6 +447,34 @@ export async function polarWebhook(
   )
     return received();
   if (!data) return received();
+  // Fulfillment also handles creation and subscription events. Those cannot
+  // establish a paid conversion, even if they already grant access.
+  const recordPayment = async () => {
+    if (
+      !trackPaid ||
+      type !== "order.paid" ||
+      data.paid !== true ||
+      (data.status != null && data.status !== "paid") ||
+      !validId(data.id) ||
+      !positiveCents(data.total_amount) ||
+      [event, event.metadata, data, data.metadata].some(excludedPayment) ||
+      data.discount?.basis_points === 10000 ||
+      data.discount?.percent_off === 100 ||
+      data.discount_percentage === 100 ||
+      (positiveCents(data.subtotal_amount) &&
+        data.discount_amount >= data.subtotal_amount) ||
+      [
+        data.organization_id,
+        data.product?.organization_id,
+        data.customer?.organization_id,
+      ].some((org) => org != null && org !== organizationId)
+    )
+      return;
+    await env.POLAR_LEDGER.getByName("paid:" + data.id).queuePaid(
+      data.id,
+      data.total_amount,
+    );
+  };
   const partialRefund =
     data.status === "partially_refunded" ||
     (data.status !== "refunded" &&
@@ -437,11 +530,9 @@ export async function polarWebhook(
         await env.POLAR_LEDGER.getByName("checkout:" + data.checkout_id).link(
           data.id,
         );
-      const ref = data.metadata?.reference_id;
-      if (active && typeof ref === "string" && /^[a-f0-9]{64}$/.test(ref))
-        await env.CBAM_DO.getByName(ref).attachPack(data.id);
-      if (trackPaid && state === "paid")
-        await env.POLAR_LEDGER.getByName("paid:" + data.id).queuePaid(data.id);
+      const ref = await workspaceFor(env, data.metadata?.reference_id);
+      if (active && ref) await env.CBAM_DO.getByName(ref).attachPack(data.id);
+      await recordPayment();
       return received();
     } catch {
       return fail(503, "Billing storage unavailable");
@@ -456,8 +547,12 @@ export async function polarWebhook(
     )
       return received();
   } else if (data.product_id !== env.POLAR_PRODUCT_PRO) return received();
-  const ref = grant ? undefined : data.metadata?.reference_id;
-  if (ref != null && (typeof ref !== "string" || !/^[a-f0-9]{64}$/.test(ref)))
+  const reference = grant ? undefined : data.metadata?.reference_id;
+  if (
+    reference != null &&
+    !receiptId(reference) &&
+    (typeof reference !== "string" || !/^[a-f0-9]{64}$/.test(reference))
+  )
     return fail(400, "Missing billing reference");
   const time = micros(event.timestamp);
   const sub = order || grant ? data.subscription_id : data.id;
@@ -537,7 +632,7 @@ export async function polarWebhook(
       receipt,
       grant: benefit,
       isSubscription: !!sub,
-      ref: ref ?? undefined,
+      ref: await workspaceFor(env, reference),
       time,
       state,
       until: Math.floor(end / 1000),
@@ -556,8 +651,7 @@ export async function polarWebhook(
       );
     }
     // Replays also enqueue to heal an interrupted handoff after fulfillment.
-    if (trackPaid && type === "order.paid")
-      await env.POLAR_LEDGER.getByName("paid:" + data.id).queuePaid(data.id);
+    await recordPayment();
     // Receipts are diagnostic only. A KV write throttle must not fail fulfillment.
     await env.POLAR_EVENTS.put(receipt, JSON.stringify({ type, time, state }), {
       expirationTtl: 30 * 86400,

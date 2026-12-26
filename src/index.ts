@@ -300,6 +300,8 @@ const billing = {
   freeTier: { exportsPerMonth: 0, aiAttemptsPerMonth: 2 },
   checkout: { pack29: packCheckout, pass99: passCheckout, pro: checkout },
   wiseInvoice: {
+    label: "Wise B2B invoice",
+    packUrl: base + "/pricing?wise=pack29#wise",
     url: base + "/pricing",
     api: base + "/api/v1/lead",
     currencies: [...BILLING_CURRENCIES],
@@ -834,17 +836,22 @@ async function route(
   const raw = post ? await req.text() : "";
   if (raw.length > 200000) return requestFail("Too large", 413);
   if (
-    /^\/(?:api\/)?checkout(?:\/(?:pack29|pass99|pro|polar|monthly|pro-monthly))?\/?$/.test(p)
+    /^\/(?:api\/)?checkout(?:\/(?:pack29|pass99|annual|pro|polar|monthly|pro-monthly))?\/?$/.test(p)
   ) {
     if (post) return fail("Use GET", 405);
-    const tier = /\/pass99\/?$/.test(p)
+    const tier = /\/(?:pass99|annual)\/?$/.test(p)
       ? "pass99"
       : /\/checkout(?:\/pack29)?\/?$/.test(p)
         ? "pack29"
         : "pro";
     const checkoutCookie =
       "__Host-clearcbam_checkout" + (tier === "pro" ? "" : "_" + tier);
-    const destination = buildWorkspaceCheckoutUrl(env, workspace, tier);
+    const reference = crypto.randomUUID();
+    const destination = buildWorkspaceCheckoutUrl(env, reference, tier);
+    if (destination && req.method === "GET") {
+      const linked = await env.POLAR_LEDGER.getByName("reference:" + reference).link(workspace);
+      if (!linked) return fail("Checkout unavailable", 503);
+    }
     if (tier === "pro" && !destination)
       return plain(
         page("/pricing", "", undefined, !!ctx),

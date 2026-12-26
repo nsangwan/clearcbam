@@ -4,6 +4,7 @@ import { env, exports } from "cloudflare:workers";
 import {
   createExecutionContext,
   runDurableObjectAlarm,
+  runInDurableObject,
   waitOnExecutionContext,
 } from "cloudflare:test";
 import { Webhook } from "standardwebhooks";
@@ -194,6 +195,7 @@ async function sendPolar(
   signer: Webhook,
   event: object,
   valid = true,
+  internal = false,
 ) {
   const now = new Date();
   const body = JSON.stringify(event);
@@ -205,6 +207,7 @@ async function sendPolar(
       method: "POST",
       body,
       headers: {
+        ...(internal ? { "X-PiStack-Internal": "1" } : {}),
         "webhook-id": delivery,
         "webhook-timestamp": String(Math.floor(+now / 1000)),
         "webhook-signature": valid
@@ -240,7 +243,8 @@ it.each([
       data: {
         id,
         product_id: proProduct,
-        status: type === "subscription.active" ? "active" : "incomplete",
+        paid: true, total_amount: 14900,
+        status: type === "subscription.active" ? "active" : paid ? "paid" : "incomplete",
         current_period_end: new Date(Date.now() + 86400000).toISOString(),
       },
     });
@@ -260,8 +264,128 @@ it.each([
         stage: "checkout_paid",
         isBot: false,
         context: type,
+        order_id: createHash("sha256").update(id).digest("hex"),
+        totalAmountCents: 14900,
       });
     }
+  } finally {
+    mock.mockRestore();
+  }
+});
+
+it.each([
+  ["missing paid", { paid: undefined }],
+  ["unpaid", { paid: false }],
+  ["string paid", { paid: "true" }],
+  ["net only", { total_amount: undefined, net_amount: 2900 }],
+  ["zero", { total_amount: 0, net_amount: 2900 }],
+  ["negative", { total_amount: -1 }],
+  ["fraction", { total_amount: 0.5 }],
+  ["unsafe", { total_amount: Number.MAX_SAFE_INTEGER + 1 }],
+  ["string cents", { total_amount: "2900" }],
+  ["full discount", { subtotal_amount: 2900, discount_amount: 2900 }],
+  ["sandbox", { sandbox: true }],
+  ["test", { metadata: { isTest: true } }],
+  ["preview", { metadata: { environment: "preview" } }],
+  ["synthetic", { metadata: { source: "synthetic-run" } }],
+  ["internal", { internal: true }],
+  ["non-live", { livemode: false }],
+  ["internal request", {}],
+  ["invalid signature", {}],
+  ["created pass", { product_id: "test-pass99" }],
+] as const)("never schedules paid telemetry for %s", async (reason, fields) => {
+  const key = "whsec_" + btoa(crypto.randomUUID());
+  const id = crypto.randomUUID();
+  const response = await sendPolar(key, new Webhook(key), {
+    type: reason === "created pass" ? "order.created" : "order.paid",
+    timestamp: new Date().toISOString(),
+    data: { id, product_id: "test-pack", paid: true, total_amount: 2900, ...fields },
+  }, reason !== "invalid signature", reason === "internal request");
+  expect(response.status).toBe(reason === "invalid signature" ? 401 : 200);
+  expect(await runDurableObjectAlarm(env.POLAR_LEDGER.getByName("paid:" + id))).toBe(false);
+});
+
+it("rejects unsigned paid evidence before scheduling delivery", async () => {
+  const id = crypto.randomUUID();
+  const response = await worker.fetch(new Request(primary + "/api/webhooks/polar", {
+    method: "POST",
+    body: JSON.stringify({
+      type: "order.paid", timestamp: new Date().toISOString(),
+      data: { id, product_id: proProduct, paid: true, total_amount: 14900 },
+    }),
+  }), Object.assign({}, env, { POLAR_WEBHOOK_SECRET: crypto.randomUUID() }), createExecutionContext());
+  expect(response.status).toBe(401);
+  expect(await runDurableObjectAlarm(env.POLAR_LEDGER.getByName("paid:" + id))).toBe(false);
+});
+
+it("discards pending legacy deliveries without calling Ops", async () => {
+  const ledger = env.POLAR_LEDGER.getByName("paid:" + crypto.randomUUID());
+  const mock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  try {
+    await runInDurableObject(ledger, async (_, state) => {
+      await state.storage.put("delivery", { attempts: 1, key: "a".repeat(64) });
+      await state.storage.setAlarm(Date.now() + 60000);
+    });
+    expect(await runDurableObjectAlarm(ledger)).toBe(true);
+    expect(await runDurableObjectAlarm(ledger)).toBe(false);
+    expect(mock).not.toHaveBeenCalled();
+  } finally {
+    mock.mockRestore();
+  }
+});
+
+it("maps fresh checkout references back to the paying workspace", async () => {
+  const cookie = "cbam=" + crypto.randomUUID().replaceAll("-", "").repeat(2);
+  const key = "whsec_" + btoa(crypto.randomUUID());
+  const bindings = Object.assign({}, env, {
+    POLAR_PACK29_URL: "https://buy.polar.sh/test-pack", POLAR_PACK29_PRODUCT_ID: "test-pack",
+    POLAR_PASS99_URL: "https://buy.polar.sh/test-pass99", POLAR_PASS99_PRODUCT_ID: "test-pass99",
+  });
+  const request = (path: string, body?: object) => worker.fetch(new Request(primary + path, {
+    headers: { cookie, "X-PiStack-Internal": "1" },
+    ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
+  }), bindings, createExecutionContext());
+  const refs = new Set<string>();
+  const row = { ...sample, operator: "Custom mill" };
+  expect((await request("/api/verify", row)).status).toBe(200);
+  for (const path of ["/api/export", "/api/export/bundle"]) {
+    const response = await request(path, row);
+    expect(response.status).toBe(402);
+    expect(await response.json()).toMatchObject({
+      upgrade: { price: "$29", checkoutUrl: primary + "/checkout/pack29" },
+      wiseInvoice: { packUrl: primary + "/pricing?wise=pack29#wise" },
+      recovery: { pack: expect.stringContaining("order ID"), pro: expect.stringContaining("license key") },
+    });
+  }
+  for (const path of ["annual", "pass99", "pro", "pack29"]) {
+    for (let i = 0; i < 2; i++) {
+      const response = await request("/checkout/" + path);
+      expect(response.status).toBe(307);
+      const url = new URL(response.headers.get("location")!);
+      expect(url.origin).toBe("https://buy.polar.sh");
+      if (path === "annual") expect(url.pathname).toBe("/test-pass99");
+      const ref = url.searchParams.get("reference_id")!;
+      expect(ref).toMatch(/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
+      expect(refs.has(ref)).toBe(false);
+      refs.add(ref);
+    }
+  }
+  const id = crypto.randomUUID();
+  const mock = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response());
+  try {
+    const response = await sendPolar(key, new Webhook(key), {
+      type: "order.paid", timestamp: new Date().toISOString(),
+      data: { id, product_id: "test-pack", paid: true, total_amount: 2900,
+        metadata: { reference_id: [...refs].at(-1) } },
+    });
+    expect(response.status).toBe(200);
+    expect(await runDurableObjectAlarm(env.POLAR_LEDGER.getByName("paid:" + id))).toBe(true);
+    const body = String(mock.mock.calls[0][1]?.body);
+    expect(body).not.toContain(id);
+    expect(JSON.parse(body)).toMatchObject({
+      order_id: createHash("sha256").update(id).digest("hex"), totalAmountCents: 2900,
+    });
+    expect((await request("/api/export", row)).status).toBe(200);
   } finally {
     mock.mockRestore();
   }
@@ -809,7 +933,8 @@ it("deduplicates concurrent paid orders and retries independently of workspace a
         subscription_id: sub,
         product_id: proProduct,
         metadata: { reference_id: ref },
-        status: "active",
+        paid: true, total_amount: 14900,
+        status: type === "order.paid" ? "paid" : "active",
         current_period_end: new Date(Date.now() + 86400000).toISOString(),
       },
     });
@@ -875,7 +1000,7 @@ it.each(["/checkout", "/api/checkout"])(
       expect(r.headers.get("location")?.split("?")[0]).toBe(
         env.POLAR_CHECKOUT_URL,
       );
-      expect(r.headers.get("location")).toMatch(/\?reference_id=[a-f0-9]{64}$/);
+      expect(r.headers.get("location")).toMatch(/\?reference_id=[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/);
       expect(r.headers.get("cache-control")).toContain("no-store");
     }
   },
@@ -939,7 +1064,7 @@ it("attributes MCP requests independently of sample, validation and payment outc
       pro: {price: "$149/mo"},
       freeTier: { exportsPerMonth: 0 },
       checkoutUrl: primary + "/checkout/pack29",
-      wiseInvoice: { api: primary + "/api/v1/lead" },
+      wiseInvoice: { api: primary + "/api/v1/lead", label: "Wise B2B invoice", packUrl: primary + "/pricing?wise=pack29#wise" },
     };
     const listing = (await send("tools/list", {})).result;
     const offer = listing._meta.upgrade;
