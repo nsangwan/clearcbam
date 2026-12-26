@@ -7,6 +7,7 @@ import {
   stepCountIs,
   streamText,
   tool,
+  wrapLanguageModel,
   type GenerateTextOnFinishCallback,
   type ToolSet,
 } from "ai";
@@ -849,7 +850,42 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
       };
 
       const workersai = createWorkersAI({ binding: this.env.AI });
-      const model = workersai("@cf/meta/llama-3.3-70b-instruct-fp8-fast" as never);
+      const rawModel = workersai("@cf/meta/llama-3.3-70b-instruct-fp8-fast" as never) as any;
+      const model = wrapLanguageModel({
+        model: rawModel,
+        middleware: {
+          specificationVersion: rawModel.specificationVersion,
+          wrapStream: async ({ doStream }: { doStream: () => Promise<{ stream: ReadableStream<unknown> } & Record<string, unknown>> }) => {
+            const { stream: rawStream, ...rest } = await doStream();
+            const textDedupe = createWorkersAiChunkDeduper();
+            const toolDedupes = new Map<string, (s: string) => string>();
+            const dedupedStream = rawStream.pipeThrough(
+              new TransformStream({
+                transform(chunk: any, controller) {
+                  if (chunk?.type === "text-delta" && typeof chunk.delta === "string") {
+                    const cleaned = textDedupe(chunk.delta);
+                    if (cleaned) controller.enqueue({ ...chunk, delta: cleaned });
+                    return;
+                  }
+                  if (chunk?.type === "tool-input-delta" && typeof chunk.delta === "string") {
+                    const key = String(chunk.id || "default");
+                    let fn = toolDedupes.get(key);
+                    if (!fn) {
+                      fn = createWorkersAiChunkDeduper();
+                      toolDedupes.set(key, fn);
+                    }
+                    const cleaned = fn(chunk.delta);
+                    if (cleaned) controller.enqueue({ ...chunk, delta: cleaned });
+                    return;
+                  }
+                  controller.enqueue(chunk);
+                },
+              }),
+            );
+            return { stream: dedupedStream, ...rest };
+          },
+        } as any,
+      });
       const boundedMessages = this.messages.slice(-MAX_HISTORY_MESSAGES);
       const modelMessages = await convertToModelMessages(boundedMessages);
 
@@ -880,7 +916,6 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
       const stream = createUIMessageStream({
         execute: async ({ writer }) => {
           let emittedText = "";
-          const dedupe = createWorkersAiChunkDeduper();
           const baseStream = result.toUIMessageStream();
           const reader = baseStream.getReader();
           try {
@@ -888,13 +923,9 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
               const { done, value } = await reader.read();
               if (done) break;
               if (value.type === "text-delta") {
-                const cleaned = dedupe(value.delta);
-                if (!cleaned) continue;
-                emittedText += cleaned;
-                writer.write({ ...value, delta: cleaned });
-              } else {
-                writer.write(value);
+                emittedText += value.delta;
               }
+              writer.write(value);
             }
             if (!emittedText.trim()) {
               const fallback = buildFallbackSynthesis(toolSummaries);
