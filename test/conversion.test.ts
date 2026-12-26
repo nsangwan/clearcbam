@@ -441,7 +441,9 @@ describe("Frontend conversion markers", () => {
       const html = await res.text();
       expect(html).toContain('id="checkout-success-banner"');
       expect(html).toContain('id="checkout-success-dismiss"');
-      expect(html).toContain("Check your ClearCBAM Pro access");
+      expect(html).toContain("Check your ClearCBAM access");
+      expect(html).toContain('/pricing#receipt');
+      expect(html).toContain('/pricing#key');
       expect(html).toContain('class="wise-invoice-panel"');
       expect(html).toContain('class="wise-invoice-form"');
       expect(html).toContain('name="website"');
@@ -607,6 +609,10 @@ it("returns canonical checkout on the very first custom export", async () => {
         pro: checkoutUrl,
       },
       proUpgrade: { checkoutUrl },
+      recovery: {
+        pack: expect.stringContaining("/pricing"),
+        pro: expect.stringContaining("Authorization: Bearer"),
+      },
       total: "180",
       mass: "100",
     });

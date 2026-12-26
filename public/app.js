@@ -208,12 +208,16 @@ async function api(path, data, source) {
       : {},
   );
   const v = await r.json();
-  if (!r.ok)
-    throw Error(
+  if (!r.ok) {
+    const err = Error(
       v.error ||
         v.errors?.map((e) => e.id + " " + e.message).join(" ") ||
         "Unable to process data.",
     );
+    err.status = r.status;
+    err.payload = v;
+    throw err;
+  }
   return v;
 }
 const values = () => Object.fromEntries(new FormData(form));
@@ -1112,7 +1116,25 @@ function editor() {
       refreshQuota();
     } catch (e) {
       if (id === revision) {
-        $("#files").textContent = e.message;
+        const filesEl = $("#files");
+        filesEl.replaceChildren();
+        make("p", e.message, filesEl);
+        if (e.status === 402) {
+          const links = make("p", "", filesEl);
+          const packA = make("a", "Get $29 Filing Pack ↗", links);
+          packA.href = "/checkout/pack29";
+          packA.target = "_blank";
+          packA.rel = "noopener";
+          links.append(" · ");
+          const wiseA = make("a", "Wise B2B invoice", links);
+          wiseA.href = "/pricing?wise=pack29#wise";
+          links.append(" · ");
+          const restoreA = make("a", "Restore checkout/order ID", links);
+          restoreA.href = "/pricing#receipt";
+          links.append(" · ");
+          const keyA = make("a", "Validate Pro key", links);
+          keyA.href = "/pricing#key";
+        }
         download.disabled = false;
       }
     } finally {

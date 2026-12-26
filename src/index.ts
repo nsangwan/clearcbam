@@ -1107,7 +1107,7 @@ async function route(
         );
         return json({
           rows: normalize(JSON.parse(out.response.match(/\{[\s\S]*\}/)[0])),
-          source: "Workers AI · check all values",
+          source: "AI extraction · check all values",
         });
       } catch {
         Sentry.captureMessage("Extraction unavailable", "warning");
@@ -1299,6 +1299,7 @@ async function route(
               pro: checkout,
             },
             wiseInvoice,
+            recovery,
           },
           402,
         );
