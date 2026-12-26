@@ -11,7 +11,7 @@ import {
   type GenerateTextOnFinishCallback,
   type ToolSet,
 } from "ai";
-import { createWorkersAI } from "workers-ai-provider";
+import { createAI } from "agents/models/ai-sdk";
 import { z } from "zod";
 import { category, check, normalize, type Row } from "./verifier";
 import {
@@ -849,40 +849,15 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
         }),
       };
 
-      const workersai = createWorkersAI({ binding: this.env.AI });
-      const rawModel = workersai("@cf/meta/llama-3.3-70b-instruct-fp8-fast" as never) as any;
+      const ai = createAI({ binding: this.env.AI });
+      const rawModel = ai("@cf/meta/llama-3.3-70b-instruct-fp8-fast" as never) as any;
       const model = wrapLanguageModel({
         model: rawModel,
         middleware: {
           specificationVersion: rawModel.specificationVersion,
           wrapStream: async ({ doStream }: { doStream: () => Promise<{ stream: ReadableStream<unknown> } & Record<string, unknown>> }) => {
             const { stream: rawStream, ...rest } = await doStream();
-            const textDedupe = createWorkersAiChunkDeduper();
-            const toolDedupes = new Map<string, (s: string) => string>();
-            const dedupedStream = rawStream.pipeThrough(
-              new TransformStream({
-                transform(chunk: any, controller) {
-                  if (chunk?.type === "text-delta" && typeof chunk.delta === "string") {
-                    const cleaned = textDedupe(chunk.delta);
-                    if (cleaned) controller.enqueue({ ...chunk, delta: cleaned });
-                    return;
-                  }
-                  if (chunk?.type === "tool-input-delta" && typeof chunk.delta === "string") {
-                    const key = String(chunk.id || "default");
-                    let fn = toolDedupes.get(key);
-                    if (!fn) {
-                      fn = createWorkersAiChunkDeduper();
-                      toolDedupes.set(key, fn);
-                    }
-                    const cleaned = fn(chunk.delta);
-                    if (cleaned) controller.enqueue({ ...chunk, delta: cleaned });
-                    return;
-                  }
-                  controller.enqueue(chunk);
-                },
-              }),
-            );
-            return { stream: dedupedStream, ...rest };
+            return { stream: rawStream, ...rest };
           },
         } as any,
       });
