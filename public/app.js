@@ -443,6 +443,14 @@ function editor() {
     };
 
     const rowFin = fin.rows?.[index];
+    if (rows.length > 1 && rowFin) {
+      addLine(
+        "Selected item (" + (index + 1) + "/" + rows.length + " · CN " + rowFin.cn + ")",
+        rowFin.indicativeNetLiabilityEur !== null
+          ? "€" + fmt(rowFin.indicativeNetLiabilityEur) + " net"
+          : "Incomplete inputs",
+      );
+    }
     if (rowFin?.annexIIScope) {
       addLine(
         "Annex II scope",
@@ -601,7 +609,12 @@ function editor() {
           persistDeclarationIfUserData();
           return;
         }
-        status.textContent = (demo ? "Sample · " : "") + "✓ 22 / 22 passed";
+        const incomplete2026 = data.finance?.estimateStatus === "incomplete_inputs";
+        status.textContent =
+          (demo ? "Sample · " : "") +
+          (incomplete2026
+            ? "22/22 arithmetic · Missing 2026 inputs"
+            : "✓ 22 / 22 passed");
         const r = data.results[index],
           row = rows[index];
         make(
@@ -773,16 +786,19 @@ function editor() {
       lower.endsWith(".pdf");
     if (isBinary) {
       if (file.size > 12 * 1024 * 1024) {
+        $("#issue").className = "";
         $("#issue").textContent = "Choose a workbook under 12 MB.";
         return;
       }
       pendingUploadFile = file;
       $("#raw").value = "";
+      $("#issue").className = "info";
       $("#issue").textContent =
-        "Selected " + file.name + " (" + Math.round(file.size / 1024) + " KB). Click Load & verify records.";
+        "Ready: " + file.name + " (" + Math.round(file.size / 1024) + " KB). Click Load & verify records.";
       return;
     }
     if (file.size > 2 * 1024 * 1024) {
+      $("#issue").className = "";
       $("#issue").textContent = "Choose a CSV or text file under 2 MB.";
       return;
     }
@@ -797,9 +813,11 @@ function editor() {
         pendingUploadFile = file;
         $("#raw").value = text.length <= 50000 ? text : "";
       }
+      $("#issue").className = "info";
       $("#issue").textContent =
-        "Loaded " + file.name + " (" + Math.round(file.size / 1024) + " KB). Click Load & verify records.";
+        "Ready: " + file.name + " (" + Math.round(file.size / 1024) + " KB). Click Load & verify records.";
     } catch {
+      $("#issue").className = "";
       $("#issue").textContent = "Could not read this file. Paste the records instead.";
     }
   };
@@ -858,13 +876,19 @@ function editor() {
         text: rawText,
         ai: useAi,
       });
+      if (intakeSummary) {
+        intakeSummary.hidden = true;
+        intakeSummary.replaceChildren();
+      }
       load(data.rows);
       showImport(false);
       if (matchMedia("(max-width: 850px)").matches)
         $(".report").scrollIntoView();
+      $("#issue").className = "";
       $("#issue").textContent = "";
       make("p", data.source + " · " + rows.length + " loaded", $("#pages"));
     } catch (e) {
+      $("#issue").className = "";
       $("#issue").textContent = e.message;
     } finally {
       importing = false;

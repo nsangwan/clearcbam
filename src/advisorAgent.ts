@@ -873,7 +873,7 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
           "Be accurate about EU CBAM law: CBAM-18 (20% unverified defaults) is a ClearCBAM review warning; Annex II direct-only goods (steel, aluminium, hydrogen) exclude indirect electricity from surrender; Implementing Reg. (EU) 2025/2620 uses Column A (processBenchmarkA * cbamFactor + weightedPrecursorSefa) vs Column B (defaultBenchmarkB); fertilisers carry a 1% default markup across 2026-2028 while other goods carry 10%/20%/30%.",
           "NEVER fabricate supporting evidence, declare unverified data verified, reduce default emissions solely to pass CBAM-18, or change origin/CN to an exempt code solely to erase liability.",
           "When suggesting a valid workspace change, call propose_declaration_update so the user gets a Confirm/Dismiss card.",
-          "Write clear, concise plain-English prose in buyer language. Never mention internal system terms, Durable Objects, or token budgets.",
+          "Write clear, concise plain-English prose in buyer language. Never say 'null' in user-facing answers — say 'incomplete (missing required inputs)' instead. Never mention internal system terms, Durable Objects, or token budgets.",
         ].join("\n"),
         messages: modelMessages,
         tools: advisorTools,

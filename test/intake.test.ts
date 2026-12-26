@@ -153,6 +153,7 @@ describe("Pillar 1: Messy real-world customs & CBAM intake", () => {
     expect(report.counts.inScope).toBe(1);
     expect(report.groups[0].rows[0].operator).toBe("Gujarat Steel Works");
     expect(report.groups[0].rows[0].origin).toBe("IN");
+    expect(report.groups[0].rows[0].mass).toBe("80");
     // Stale #REF! formula must NOT be coerced to 0!
     expect(report.groups[0].rows[0].direct).toBe("");
     expect(report.warnings.some((w) => w.includes("#REF!"))).toBe(true);
