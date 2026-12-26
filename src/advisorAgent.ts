@@ -690,17 +690,18 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
           description:
             "Look up an 8-digit Annex I CN code's CBAM category, Annex II scope, production routes, and versioned EU default SEE with 2026-2028 markup and Column A/B SEFA benchmarks.",
           inputSchema: z.object({
-            cn: z.union([z.string(), z.number()]).transform(String).describe("8-digit CN commodity code, e.g. 73181588"),
+            cn: z.string().describe("8-digit CN commodity code, e.g. 73181588"),
             origin: z.string().optional().describe("2-letter ISO origin code, e.g. IN"),
-            year: z.coerce.number().int().min(2026).max(2034).optional().describe("Reporting year, default 2026"),
+            year: z.number().optional().describe("Reporting year, default 2026"),
             productionRoute: z.string().optional().describe("Optional production route"),
           }),
           execute: async ({ cn, origin, year, productionRoute }) => {
-            const cleanCn = cn.replace(/[\s.-]+/g, "");
+            const cleanCn = String(cn).replace(/[\s.-]+/g, "");
+            const yr = Number.isFinite(year) ? Math.min(2034, Math.max(2026, Math.round(year!))) : 2026;
             const ref = lookupDefaultReference(
               cleanCn,
               (origin || "GLOBAL_FALLBACK").toUpperCase(),
-              year ?? 2026,
+              yr,
               productionRoute,
             );
             if (!ref) {
@@ -721,7 +722,7 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
           description:
             "Propose a human-in-the-loop update to the active declaration (creates a Confirm/Dismiss proposal card; never mutates automatically). Changing factual fields invalidates prior verification assumptions until re-verified.",
           inputSchema: z.object({
-            rowIndex: z.coerce.number().int().min(0).default(0).describe("0-based row index (default 0)"),
+            rowIndex: z.number().optional().describe("0-based row index (default 0)"),
             field: z.enum([
               "productionRoute",
               "etsPriceEur",
@@ -736,27 +737,28 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
               "operator",
               "installation",
             ]),
-            value: z.union([z.string(), z.number()]).transform(String).describe("Proposed value in human units (e.g. 'EAF', '80', '1.25')"),
-            title: z.string().default("Update declaration field").describe("Short action card title"),
-            rationale: z.string().default("User-requested update").describe("Concise explanation of why this change is proposed"),
+            value: z.string().describe("Proposed value in human units (e.g. 'EAF', '80', '1.25')"),
+            title: z.string().optional().describe("Short action card title"),
+            rationale: z.string().optional().describe("Concise explanation of why this change is proposed"),
           }),
           execute: async ({ rowIndex, field, value, title, rationale }) => {
+            const idx = typeof rowIndex === "number" && Number.isInteger(rowIndex) && rowIndex >= 0 ? rowIndex : 0;
             const decl = self.state.declaration;
-            if (!decl || !decl.rows[rowIndex]) {
+            if (!decl || !decl.rows[idx]) {
               return { ok: false, error: "Target row does not exist in active declaration." };
             }
-            const rowId = decl.metadata[rowIndex]?.rowId ?? `row-${rowIndex + 1}`;
+            const rowId = decl.metadata[idx]?.rowId ?? `row-${idx + 1}`;
             const patch: ProposalPatch = {
-              rowIndex,
+              rowIndex: idx,
               rowId,
               field,
-              value: value.trim(),
-              rationale: rationale.trim().slice(0, 400),
+              value: String(value).trim(),
+              rationale: String(rationale || "Requested scenario or declaration update").trim().slice(0, 400),
               category: FACTUAL_FIELDS.has(field)
                 ? "factual_correction"
                 : "scenario_modeling",
             };
-            const integrity = validateProposalIntegrity(patch, decl.rows[rowIndex]);
+            const integrity = validateProposalIntegrity(patch, decl.rows[idx]);
             if (!integrity.ok) {
               return { ok: false, error: integrity.reason };
             }
@@ -789,7 +791,7 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
               status: "pending",
               createdAt: created,
               expiresAt: created + PROPOSAL_TTL_MS,
-              title: title.trim().slice(0, 120),
+              title: String(title || `Update ${field} to ${patch.value}`).trim().slice(0, 120),
               patch,
               before: {
                 value: beforeValue,
