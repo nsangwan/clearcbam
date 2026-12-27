@@ -363,7 +363,8 @@ function batchEditor(openDeclaration) {
   };
 }
 function editor() {
-  batchEditor((csv) => {
+  batchEditor(async (csv) => {
+    await initialWorkspace;
     location.hash = "declaration";
     pendingUploadFile = null;
     $("#file").value = "";
@@ -1086,7 +1087,9 @@ function editor() {
     });
   window.addEventListener("pack-ready", refreshQuota);
   window.addEventListener("focus", refreshQuota);
-  refreshQuota();
+  const initialWorkspace = refreshQuota().finally(() => {
+    $("#singlePanel").inert = false;
+  });
 
   function b64ToBlob(b64, mime) {
     const bin = atob(b64);

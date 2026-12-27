@@ -1037,6 +1037,8 @@ it("enables the beacon on both live origins only", async () => {
       )
     ).text();
     expect(html).toContain('<form id="declarationForm">');
+    expect(html).toContain('<div id="singlePanel" inert>');
+    expect(html).toContain('id="export" disabled>');
     expect(html).toMatch(/src="\/app\.js\?v=\d+"/);
     expect(html.includes("ops.pistacks.com/beacon.js")).toBe(
       host !== "https://unit.test" && !host.includes("?internal=1"),
