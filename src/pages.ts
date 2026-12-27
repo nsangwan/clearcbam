@@ -6,8 +6,8 @@ export const routes: Record<string, [string, string, number?]> = {
     "EU customs brokers and ERP vendors can check shipments across clients, collect emissions from non-EU mills and prepare XML drafts for CBAM Registry filing.",
   ],
   "/": [
-    "CBAM emissions verifier",
-    "Catch missing mill installation actuals, SEE drift, and >20% unverified precursor defaults under Regulation (EU) 2023/956 before your EU CBAM declaration rejects.",
+    "EU carbon border shipment check",
+    "Drop your customs spreadsheet, CBAM workbook, or supplier mill sheet to check embedded emissions and supplier limits before filing.",
   ],
   "/cn-7318-fasteners-cbam-calculator": [
     "CN 7318 fasteners CBAM calculator",
@@ -97,7 +97,7 @@ export function proUpgrade(checkoutUrl: string) {
     deliverables: [
       "Unlimited quarterly and annual CBAM XML draft exports (free tier: verification only)",
       "100 AI mill-sheet extraction attempts/month from supplier PDF text, CSVs and emails",
-      "Unlimited single-use Supplier Portal links (/supplier/:token) with locked mill certificates",
+      "Unlimited single-use private supplier links with locked mill certificates (no supplier login required)",
       "API access for automated ERP and customs workflows (see Docs)",
     ],
   };
@@ -150,23 +150,52 @@ ${wiseInvoicePanel(batch ? "batch" : "single")}`;
     "CN 3102 fertilizer",
   ];
   const presets = start === 3 ? [3, 4] : [0, 1];
-  return `<div class="modes"><a href="#declaration" aria-current="page">Declaration</a><a href="#batch">Batch CSV</a></div>
+  return `<div class="modes" id="modeTabs" hidden><a href="#declaration" aria-current="page">Single / Workbook</a><a href="#batch">Batch CSV (up to 25 rows)</a></div>
 <div id="batchPanel" hidden>
 <section><div class="bar"><h2>Check up to 25 shipments</h2><a href="/template.csv" download>CSV template ↓</a></div>
-<p>Mix importers and periods. Each row gets 22 checks, including EORI format, eight-digit Annex I CN codes and reported intensity.</p>
-<label>Upload CSV<input type="file" id="batchFile" accept=".csv,text/csv"></label>
-<label>Or paste CSV with headers<textarea id="batchText" rows="5" spellcheck="false" placeholder="eori,period,origin,cn,installation,operator,…"></textarea></label>
-<button class="primary" id="batchRun">Verify batch</button><p id="batchStatus" role="status"></p></section>
+<p>Paste copied Excel/Google Sheets rows or upload a CSV to check EORI format, CN codes, and embedded emissions across shipments.</p>
+<label>Upload CSV or TSV<input type="file" id="batchFile" accept=".csv,.tsv,text/csv"></label>
+<label>Or paste rows from Excel, Google Sheets, or CSV<textarea id="batchText" rows="5" spellcheck="false" placeholder="Paste spreadsheet rows or eori,period,origin,cn,installation,operator,…"></textarea></label>
+<button class="primary" id="batchRun">Check shipments</button><p id="batchStatus" role="status"></p></section>
 <div id="batchReport" hidden><section id="batchResults"></section>
-<section id="batchPro"><p>Group corrected rows by importer, period and unit in Declaration to compile XML drafts.</p>${offer(true)}</section></div></div>
-<div id="singlePanel" inert><div class="samples" data-start="${start}"><button id="upload" aria-controls="import" aria-expanded="false"><svg viewBox="0 0 24 24" width="17" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 16V3m-5 5 5-5 5 5M4 15v5h16v-5"/></svg>Import my shipment</button>${presets.map((i) => `<button data-i="${i}">Try sample · ${labels[i]}</button>`).join("")}<button data-i="2">Review a sample over the 20% limit</button></div>
-<div class="layout"><section><div class="bar"><h2>Declaration</h2></div>
-<div id="import" hidden><label>Upload .xlsx (EC CBAM template / customs), CSV, JSON, PDF or mill text<input id="file" type="file" accept=".xlsx,.csv,.tsv,.txt,.json,.xml,.pdf"></label><div class="grid"><label>Number format<select id="intakeLocale"><option value="auto">Auto-detect</option><option value="eu">European (1.250,50)</option><option value="en">English (1,250.50)</option></select></label><label><input type="checkbox" id="ai"> Auto-extract unstructured mill text</label></div><label>Or paste CSV, JSON, ClearCBAM XML or mill text<textarea rows="5" id="raw"></textarea></label><button id="parse">Load &amp; verify records</button> <a href="/template.csv">CSV template</a><p id="issue" role="status"></p><div id="intakeSummary" hidden></div></div>
-<div id="pages"></div><form id="declarationForm">${group("Importer & goods", ["eori", "period", "cn", "origin"])}<details><summary class="declaration-more">Installation, emissions &amp; carbon price fields (auto-filled by sample or CSV)</summary>${group("Installation", ["operator", "installation"])}${emissions}${group("Carbon price", ["carbonPaid", "proof"])}</details></form></section>
+<section id="batchPro"><p>Open passing rows in Declaration to build EU Registry XML drafts.</p>${offer(true)}</section></div></div>
+<div id="singlePanel" inert>
+<section class="intake-card" id="intakeCard">
+  <div id="import">
+    <label class="drop-box" for="file">
+      <strong>Drop your shipment file here or choose a file</strong>
+      <span>Excel (.xlsx), customs CSV or TSV, supplier PDF mill sheet, XML, or JSON</span>
+      <input id="file" type="file" accept=".xlsx,.csv,.tsv,.txt,.json,.xml,.pdf">
+    </label>
+    <div class="intake-cta-row samples" data-start="${start}">
+      <button type="button" id="tryPrimarySample" data-i="${presets[0]}">Try sample shipment (${labels[presets[0]]})</button>
+      <button type="button" id="upload" aria-controls="import" aria-expanded="true" hidden>Import another shipment</button>
+    </div>
+    <details class="paste-drawer" id="pasteDrawer">
+      <summary>Paste rows from Excel, Google Sheets, supplier email, or try other samples</summary>
+      <label>Paste spreadsheet rows, CSV, XML, JSON, or supplier mill figures<textarea rows="4" id="raw" placeholder="Paste copied Excel/Sheets rows, CSV, XML, or supplier mill email text…"></textarea></label>
+      <div class="grid">
+        <label>Number format<select id="intakeLocale"><option value="auto">Auto-detect</option><option value="eu">European (1.250,50)</option><option value="en">English (1,250.50)</option></select></label>
+        <label style="display:flex;align-items:center;gap:8px;margin-top:24px;"><input type="checkbox" id="ai"> Extract from unstructured supplier text</label>
+      </div>
+      <div class="intake-paste-actions">
+        <button type="button" class="primary" id="parse">Check records</button>
+        <button type="button" data-i="${presets[1]}">Sample · ${labels[presets[1]]}</button>
+        <button type="button" data-i="2">Sample · Over 20% default limit</button>
+        <a class="button" href="#batch">Batch CSV (25 rows)</a>
+        <a href="/template.csv" download>CSV template</a>
+      </div>
+    </details>
+    <p id="issue" role="status"></p>
+    <div id="intakeSummary" hidden></div>
+  </div>
+</section>
+<div class="layout" id="workspaceLayout" hidden><section><div class="bar"><h2>Shipment details</h2></div>
+<div id="pages"></div><form id="declarationForm">${group("Importer & goods", ["eori", "period", "cn", "origin"])}<details><summary class="declaration-more">Installation, emissions &amp; carbon price fields</summary>${group("Installation", ["operator", "installation"])}${emissions}${group("Carbon price", ["carbonPaid", "proof"])}</details></form></section>
 <aside><section class="report"><div class="bar"><h2>Verification</h2><div class="bar-tools"><button type="button" id="openAdvisor" class="advisor-trigger" aria-expanded="false" aria-controls="advisorDrawer">Ask CBAM Advisor</button><span id="status" role="status">Checking…</span></div></div><div id="result"></div><div id="financeCard" hidden></div>
-<div class="actions"><button id="ownData" class="primary" hidden>Import my shipment</button><button class="primary" id="export" disabled>Compile Filing Bundle <span>↓</span></button><button type="button" id="chaseBtn" class="secondary-action" hidden>Draft supplier follow-up</button><div id="chaseBox" hidden></div><div id="files"></div><small id="quota"></small></div>
+<div class="actions"><button id="ownData" class="primary" hidden>Import my shipment</button><button class="primary" id="export" disabled>Prepare Filing Bundle <span>↓</span></button><button type="button" id="chaseBtn" class="secondary-action" hidden>Draft supplier follow-up</button><div id="chaseBox" hidden></div><div id="files"></div><small id="quota"></small></div>
 <div id="pro" hidden>${offer(false)}</div></section>
-<section id="supplier"><h2>Supplier portal</h2><p>Request production data directly from this mill. No supplier account required.</p><button id="invite">Generate supplier link <span>↗</span></button><div id="link"></div><div id="certs"></div></section></aside></div>
+<section id="supplier"><h2>Request missing mill figures</h2><p>Send a private single-use link to the non-EU mill. No supplier login required.</p><button id="invite">Create private supplier link <span>↗</span></button><div id="link"></div><div id="certs"></div></section></aside></div>
 <aside id="advisorDrawer" class="advisor-drawer" hidden></aside></div>`;
 }
 const specimenCard = `<aside class="specimen" aria-label="EU CBAM Definitive-Phase Mill Emissions Specimen">
@@ -182,7 +211,7 @@ const specimenCard = `<aside class="specimen" aria-label="EU CBAM Definitive-Pha
 <p><del>40 tCO₂e default estimate (22.2%)</del> exceeds the <strong>20% cap (36 tCO₂e max)</strong> — requires locked EN 10204 / mill actuals before filing.</p>
 </div>
 </div>
-<div class="specimen-foot"><span>22 Annex I Rules</span><span>Single-Use <code>/supplier/:token</code> Lock</span></div>
+<div class="specimen-foot"><span>22 Shipment Checks</span><span>Private Single-Use Supplier Lock</span></div>
 </aside>`;
 const disclaimer =
   'The 20% estimate flag is a ClearCBAM review policy for 2026–27. XML follows the ClearCBAM draft format. Confirm applicable reporting rules, product exclusions and filing requirements with the <a href="https://taxation-customs.ec.europa.eu/carbon-border-adjustment-mechanism/cbam-legislation-and-guidance_en">European Commission</a>.';
@@ -209,7 +238,7 @@ export function page(
 <pre>curl https://clearcbam.pistacks.com/api/v1/batch-verify -H 'Content-Type: text/csv' --data-binary @template.csv</pre>
 <a href="/template.csv" download>Download template</a> · <a href="/#batch">Try Batch CSV</a>
 <h2>Compile XML through MCP</h2><p>Connect to <code>https://clearcbam.pistacks.com/mcp</code> and call <code>verify_and_compile_cbam_declaration</code> once with a shipment record. Review findings or retrieve a passing XML draft. <a href="/docs">Read the integration guide</a>.</p>
-<h2>Collect missing data from the mill</h2><p>Generate a single-use <code>/supplier/:token</code> link in the verifier. Non-EU operators enter production figures without a login. Submission locks the record for importer review.</p></article>`,
+<h2>Collect missing data from the mill</h2><p>Generate a single-use private supplier link in the verifier. Non-EU operators enter production figures without a login. Submission locks the record for importer review.</p></article>`,
     "/pricing": `<div class="grid pricing-grid"><section class="pricing-highlight"><h2>One-Time CBAM Filing Pack</h2><h3>$29</h3><p>${packCopy}</p>${packLink}${priceFeedback("pack29")}</section>
 <section><h2>Annual Importer Pass</h2><h3>$99 <span class="price-sub">one-time · 12 months</span></h3><p>${passCopy}</p>${passLink}</section>
 <section><h2>ClearCBAM Pro</h2><h3>$149 / month</h3><p>Unlimited XML declaration exports and 100 AI attempts per month in this browser workspace.</p>${checkout ? `<a class="button" data-upgrade-tier="pro" data-checkout-link="pro" data-upgrade-cta="pricing" href="${checkout}">Subscribe with Polar ↗</a>${priceFeedback("pro")}` : "<p>Polar checkout is unavailable. Request a Wise B2B invoice below.</p>"}<p>Already paid? Validate your Polar license for 24 hours of access in this browser.</p><label>Pro license key<input id="key" type="password" autocomplete="off" placeholder="CBAM…"></label><button id="activate">Validate license</button><p id="activation" role="status"></p></section>
@@ -225,13 +254,12 @@ export function page(
   const diagnostic = !mill && !info[p];
   const heroHeading =
     p === "/"
-      ? "Catch >20% unverified mill defaults before your EU CBAM filing rejects."
+      ? "Check imported shipments for EU carbon border errors before filing."
       : title;
-  const guidance = diagnostic
-    ? `
-    <p class="checks">Upload a European customs CSV, official CBAM .xlsx workbook, EN 10204 mill certificate, or JSON record to run all 22 checks and 2026 cost modeling free. Filing bundle export (ClearCBAM XML draft, formula-live .xlsx audit workbook, and management memo) starts at $29 once or $99/year (12 exports).</p>
-    ${p === "/india-steel-cbam-emissions-template" ? '<a href="/template.csv">Download the steel mill CSV template ↓</a>' : ""}`
-    : "";
+  const guidance =
+    diagnostic && p === "/india-steel-cbam-emissions-template"
+      ? '<p class="checks"><a href="/template.csv">Download the steel mill CSV template ↓</a></p>'
+      : "";
   const related = diagnostic
     ? `<div class="related">${Object.keys(routes)
         .filter((path) => path !== p && path !== "/" && !info[path])
@@ -245,6 +273,6 @@ export function page(
     ? `<section><h2 id="mill"></h2><form>${emissions}<button class="primary">Verify & lock certificate</button><p id="message" role="status"></p></form><p>Verified with ClearCBAM by PiStack</p></section>`
     : (info[p] ?? editor(routes[p][2] ?? 0, checkout));
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title} | ClearCBAM by PiStack</title><meta name="description" content="${desc}">${mill ? '<meta name="robots" content="noindex">' : '<link rel="canonical" href="https://clearcbam.pistacks.com' + p + '">' + (live ? '<script defer src="/metrics.js?v=3"></script><script defer src="https://ops.pistacks.com/beacon.js" data-app="clearcbam"></script>' : "")}<link rel="icon" href="/favicon.png"><link rel="stylesheet" href="/style.css?v=9"><script defer src="/app.js?v=2026122701"></script></head>
-<body data-checkout="/checkout/pack29" data-record="${encodeURIComponent(JSON.stringify(mill || samples))}"><header class="site-header"><nav><a class="brand" href="/"><img src="/logo.png" alt=""><span class="brand-copy"><span class="brand-name">ClearCBAM</span><span class="brand-sub">Reg. (EU) 2023/956 · Customs Dossier</span></span></a><a href="/">Verifier</a><a href="/b2b-customs-api">Broker API</a><a href="/docs">Docs</a><a href="/pricing">Pricing</a><a class="upgrade" href="/pricing">$29 Filing Pack ↗</a></nav></header><main class="${mill || info[p] ? "short" : ""}">${checkoutBanner}<div class="hero${diagnostic ? " hero-dossier" : ""}"><div><p class="eyebrow">${title} · EU Annex I Definitive Phase</p><h1>${heroHeading}</h1><p>${desc}</p>${guidance}</div>${diagnostic ? specimenCard : ""}</div>
-${content}${related}<p class="note">${disclaimer}</p></main><footer><b>ClearCBAM by <a href="https://hub.pistacks.com">PiStack</a></b><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/docs">MCP docs</a><span>We keep run inputs and outputs for up to 30 days for accuracy and troubleshooting. Sensitive payment details are scrubbed.</span></footer></body></html>`;
+<body data-checkout="/checkout/pack29" data-record="${encodeURIComponent(JSON.stringify(mill || samples))}"><header class="site-header"><nav><a class="brand" href="/"><img src="/logo.png" alt=""><span class="brand-copy"><span class="brand-name">ClearCBAM</span><span class="brand-sub">EU Carbon Border Check</span></span></a><a href="/">Check shipment</a><a href="/b2b-customs-api">Broker API</a><a href="/docs">Docs</a><a href="/pricing">Pricing</a></nav></header><main class="${mill || info[p] ? "short" : ""}">${checkoutBanner}<div class="hero"><div><p class="eyebrow">${p === "/" ? "Steel · Aluminum · Cement · Fertilizer · Electricity" : title}</p><h1>${heroHeading}</h1><p>${desc}</p>${guidance}</div></div>
+${content}<footer><b>ClearCBAM by <a href="https://hub.pistacks.com">PiStack</a></b><a href="/pricing">Pricing</a><a href="/privacy">Privacy</a><a href="/terms">Terms</a><a href="/docs">Docs</a><details class="footer-more"><summary>Commodity calculators, scope &amp; data handling</summary>${related}<p class="note">${disclaimer}</p><span>Run inputs and outputs may be retained for up to 30 days for accuracy and troubleshooting, with payment details scrubbed.</span></details></footer></body></html>`;
 }

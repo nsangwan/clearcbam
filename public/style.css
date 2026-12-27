@@ -1502,3 +1502,76 @@ details:not([open]) > :not(summary) {
   padding: 8px 10px;
   border-radius: 4px;
 }
+
+.intake-card {
+  max-width: 760px;
+  margin: 0 0 22px;
+  border-top: 4px solid var(--navy);
+}
+.drop-box {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 20px 18px;
+  border: 1.5px dashed var(--line-strong);
+  border-left: 4px solid var(--brass);
+  border-radius: 6px;
+  background: var(--surface-dossier);
+  cursor: pointer;
+}
+.drop-box:hover {
+  border-color: var(--navy);
+  background: var(--navy-soft);
+}
+.drop-box strong {
+  font-size: 15px;
+  color: var(--ink);
+}
+.drop-box span {
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--gray);
+}
+.intake-cta-row {
+  margin: 12px 0 6px;
+}
+.paste-drawer {
+  margin-top: 10px;
+}
+.paste-drawer summary {
+  cursor: pointer;
+  font-weight: 600;
+  color: var(--navy);
+  padding: 6px 0;
+}
+.intake-paste-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  margin-top: 12px;
+}
+.intake-paste-actions .primary {
+  width: auto;
+  margin-bottom: 0;
+}
+.more-files {
+  margin-top: 10px;
+  text-align: left;
+}
+.more-files summary {
+  cursor: pointer;
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--navy);
+  padding: 4px 0;
+}
+.footer-more {
+  width: 100%;
+  margin-top: 4px;
+}
+.footer-more summary {
+  cursor: pointer;
+  color: var(--navy);
+  font-weight: 600;
+}

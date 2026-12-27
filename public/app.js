@@ -265,8 +265,21 @@ function batchEditor(openDeclaration) {
     status = $("#batchStatus"),
     report = $("#batchReport"),
     results = $("#batchResults");
+  function normalizeTabularPaste(raw) {
+    const trimmed = String(raw || "").trim();
+    if (!trimmed || trimmed.startsWith("<") || trimmed.startsWith("{") || trimmed.startsWith("[")) return trimmed;
+    const lines = trimmed.split(/\r?\n/).filter((l) => l.trim().length > 0);
+    if (lines.length >= 2 && lines[0].includes("\t")) {
+      return lines.map((line) => line.split("\t").map((c) => {
+        const v = c.trim();
+        return /[",\n]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v;
+      }).join(",")).join("\n");
+    }
+    return trimmed;
+  }
   function switchMode() {
     const batch = location.hash === "#batch";
+    if ($("#modeTabs") && (batch || !$("#workspaceLayout")?.hidden)) $("#modeTabs").hidden = false;
     $("#singlePanel").hidden = batch;
     $("#batchPanel").hidden = !batch;
     for (const link of document.querySelectorAll(".modes a")) {
@@ -310,7 +323,7 @@ function batchEditor(openDeclaration) {
         results: rows,
         total,
         flagged,
-      } = await api("/api/v1/batch-verify", input.value);
+      } = await api("/api/v1/batch-verify", normalizeTabularPaste(input.value));
       status.textContent = rows.length + " checked · " + flagged + " flagged";
       results.replaceChildren();
       make(
@@ -394,7 +407,15 @@ function editor() {
     financeCard = $("#financeCard"),
     chaseBtn = $("#chaseBtn"),
     chaseBox = $("#chaseBox"),
+    workspaceLayout = $("#workspaceLayout"),
+    uploadToggleBtn = $("#upload"),
     intakeSummary = $("#intakeSummary");
+
+  function revealWorkspace() {
+    if (workspaceLayout) workspaceLayout.hidden = false;
+    if (uploadToggleBtn) uploadToggleBtn.hidden = false;
+    if ($("#modeTabs")) $("#modeTabs").hidden = false;
+  }
 
   function currentSnapshot() {
     return {
@@ -544,6 +565,9 @@ function editor() {
   ) {
     source = origin;
     rows = list;
+    if (origin !== "auto") {
+      revealWorkspace();
+    }
     metadata = Array.isArray(metaList)
       ? metaList
       : list.map((_, idx) => ({ rowId: "row-" + (idx + 1) }));
@@ -815,8 +839,8 @@ function editor() {
       pendingUploadFile = file;
       $("#raw").value = "";
       $("#issue").className = "info";
-      $("#issue").textContent =
-        "Ready: " + file.name + " (" + Math.round(file.size / 1024) + " KB). Click Load & verify records.";
+      $("#issue").textContent = "Checking " + file.name + "…";
+      $("#parse").click();
       return;
     }
     if (file.size > 2 * 1024 * 1024) {
@@ -1054,7 +1078,8 @@ function editor() {
           true,
         );
       } else {
-        load([record[start]], 0, start, "auto");
+        rows = [record[start]];
+        for (const x of form.querySelectorAll("input")) x.value = rows[0][x.name] || "";
       }
     }
     if (pro) $("#pro").hidden = true;
@@ -1081,7 +1106,7 @@ function editor() {
     workspace().catch(() => {
       if (!hydratedInitial) {
         hydratedInitial = true;
-        load([record[start]], 0, start, "auto");
+        rows = [record[start]];
       }
       $("#quota").textContent = "Workspace unavailable";
     });
@@ -1128,11 +1153,11 @@ function editor() {
       if (id !== revision) return;
       $("#files").replaceChildren();
       if (!xml) throw Error("Check the declaration first.");
-      const links = [
-        ["XML Draft", "clearcbam-draft.xml", new Blob([xml], { type: "application/xml" })],
+      const primaryLinks = [
+        ["EU Registry XML Draft", "clearcbam-draft.xml", new Blob([xml], { type: "application/xml" })],
         ...(xlsxBase64
           ? [[
-              "Audit Workbook (.xlsx)",
+              "Audit Workbook (Excel)",
               "clearcbam-audit-workbook.xlsx",
               b64ToBlob(
                 xlsxBase64,
@@ -1140,20 +1165,33 @@ function editor() {
               ),
             ]]
           : []),
+      ];
+      const secondaryLinks = [
         ...(memoHtml
-          ? [["Audit Memo (.html)", "clearcbam-management-memo.html", new Blob([memoHtml], { type: "text/html" })]]
+          ? [["Management Summary", "clearcbam-management-memo.html", new Blob([memoHtml], { type: "text/html" })]]
           : []),
         ...(supplierChaseTxt
-          ? [["Supplier Chase (.txt)", "clearcbam-supplier-chase.txt", new Blob([supplierChaseTxt], { type: "text/plain" })]]
+          ? [["Supplier Follow-Up Draft", "clearcbam-supplier-chase.txt", new Blob([supplierChaseTxt], { type: "text/plain" })]]
           : []),
-        ["CSV", "clearcbam.csv", new Blob([csv], { type: "text/csv" })],
-        ["Audit JSON", "clearcbam-audit.json", new Blob([JSON.stringify(audit, null, 2)], { type: "application/json" })],
+        ["Shipment CSV", "clearcbam.csv", new Blob([csv], { type: "text/csv" })],
+        ["Audit Record", "clearcbam-audit.json", new Blob([JSON.stringify(audit, null, 2)], { type: "application/json" })],
       ];
-      for (const [label, fname, blob] of links) {
+      for (const [label, fname, blob] of primaryLinks) {
         const a = make("a", "↓ " + label, $("#files"));
         a.download = fname;
         a.href = URL.createObjectURL(blob);
         files.push(a.href);
+      }
+      if (secondaryLinks.length) {
+        const more = make("details", "", $("#files"));
+        more.className = "more-files";
+        make("summary", "More formats (summary, supplier draft, CSV & audit record)", more);
+        for (const [label, fname, blob] of secondaryLinks) {
+          const a = make("a", "↓ " + label, more);
+          a.download = fname;
+          a.href = URL.createObjectURL(blob);
+          files.push(a.href);
+        }
       }
       if ($("#proContext"))
         $("#proContext").textContent =
