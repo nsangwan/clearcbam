@@ -13,7 +13,7 @@
         try {
           const ref = new URL(event.referrer);
           event.referrer = /^https?:$/.test(ref.protocol) &&
-            !/^\/(?:api\/)?checkout(?:\/|$)/i.test(ref.pathname) &&
+            !/^\/(?:api\/(?:v1\/)?)?checkout(?:\/|$)/i.test(ref.pathname) &&
             !/(^|\.)polar\.sh$/i.test(ref.hostname)
             ? ref.origin + ref.pathname
             : "";

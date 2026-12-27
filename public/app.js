@@ -13,12 +13,12 @@ function isInternalSession() {
 if (!$("#mill")) {
   document.addEventListener("click", (event) => {
     const link = event.target.closest("a[href]");
-    if (link && /^\/(?:api\/)?checkout(?:\/|$)/.test(link.pathname) && isInternalSession())
+    if (link && /^\/(?:api\/(?:v1\/)?)?checkout(?:\/|$)/.test(link.pathname) && isInternalSession())
       link.search = "?internal=1";
   });
 }
 async function restorePack(id, output, attempts = 1) {
-  output.textContent = "Checking your filing pack…";
+  output.textContent = "Waiting for Polar to confirm your filing credits…";
   try {
     for (let i = 0; i < attempts; i++) {
       if (i) await new Promise(resolve => setTimeout(resolve, 2000));
@@ -27,8 +27,10 @@ async function restorePack(id, output, attempts = 1) {
         const count = res.credits || 1;
         output.textContent =
           count > 1
-            ? count + " XML export credits ready. Return to your declaration to export."
-            : "Filing pack ready. Return to your declaration to export.";
+            ? count + " XML export credits ready. "
+            : "Filing credit ready. ";
+        const resume = make("a", "Open declaration", output);
+        resume.href = "/#declarationForm";
         window.dispatchEvent(new Event("pack-ready"));
         return;
       }
@@ -50,16 +52,15 @@ if (checkoutBanner) {
     if (location.hash.startsWith("#pack=")) {
       const id = location.hash.slice(6);
       history.replaceState(null, "", location.pathname);
-      checkoutBanner.querySelector("strong").textContent = "One-Time Filing Pack";
-      restorePack(id, checkoutBanner.querySelector("p"), 6);
-    } else if ($("#key")) $("#key").focus();
+      restorePack(id, $("#checkout-status"), 6);
+    }
   }
   const dismiss = $("#checkout-success-dismiss");
   if (dismiss) dismiss.onclick = () => (checkoutBanner.hidden = true);
 }
 const cancelBanner = $("#checkout-canceled-banner");
 if (cancelBanner) {
-  if (new URLSearchParams(location.search).get("checkout") === "canceled") {
+  if (["cancel", "canceled"].includes(new URLSearchParams(location.search).get("checkout"))) {
     cancelBanner.hidden = false;
   }
   const dismissCancel = $("#checkout-canceled-dismiss");
@@ -124,6 +125,8 @@ function bindWiseForms() {
   if (!forms || !forms.length) return;
   hydrateConversionConfig();
   forms.forEach((leadForm) => {
+    if (leadForm.dataset.wiseForm === "pricing" && new URLSearchParams(location.search).get("wise") === "pass99")
+      leadForm.elements.plan.value = "pass99";
     leadForm.addEventListener("submit", async (event) => {
       event.preventDefault();
       const submitBtn = leadForm.querySelector('button[type="submit"]');
@@ -255,7 +258,7 @@ if ($("#mill")) {
     }
   };
 } else if (form) editor();
-function batchEditor() {
+function batchEditor(openDeclaration) {
   const input = $("#batchText"),
     file = $("#batchFile"),
     run = $("#batchRun"),
@@ -341,6 +344,10 @@ function batchEditor() {
           make("div", finding.id + " · " + finding.message, item).className =
             "error";
       }
+      if (!flagged) {
+        const open = make("button", "Open batch in Declaration for export", results);
+        open.onclick = () => openDeclaration(input.value);
+      }
       if ($("#batchProContext"))
         $("#batchProContext").textContent =
           rows.length +
@@ -356,10 +363,19 @@ function batchEditor() {
   };
 }
 function editor() {
-  batchEditor();
+  batchEditor((csv) => {
+    location.hash = "declaration";
+    pendingUploadFile = null;
+    $("#file").value = "";
+    $("#raw").value = csv;
+    $("#ai").checked = false;
+    $("#intakeLocale").value = "auto";
+    showImport(true);
+    $("#parse").click();
+  });
   let rows = [],
     metadata = [],
-    financeInputs = { etsPriceEur: "75", priceSource: "user_planning_scenario" },
+    financeInputs = { etsPriceEur: "75", priceSource: "user_planning_scenario", fullYearComplete: false },
     declarationId = "decl-1",
     declRevision = 1,
     index = 0,
@@ -394,7 +410,7 @@ function editor() {
   function persistDeclarationIfUserData() {
     if (source === "auto" || source === "preset" || !rows.length) return;
     const snap = currentSnapshot();
-    fetch("/api/declaration", {
+    return fetch("/api/declaration", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ ...snap, expectedRevision: declRevision }),
@@ -557,11 +573,11 @@ function editor() {
     if (window.ClearCBAMAdvisor?.notifyDeclarationChanged) {
       window.ClearCBAMAdvisor.notifyDeclarationChanged();
     }
-    refresh();
+    refresh(keepRevision);
   }
   const fmt = (v) =>
     Number(v).toLocaleString("en-GB", { maximumFractionDigits: 6 });
-  function refresh() {
+  function refresh(keepRevision = false) {
     rows[index] = values();
     setMassLabel(rows[index].cn === "27160000" ? "Quantity (MWh)" : "Net mass (t)");
     const id = ++revision;
@@ -582,7 +598,7 @@ function editor() {
         const data = await api(
           "/api/verify",
           { rows, metadata, financeInputs },
-          source,
+          keepRevision ? "restore" : source,
         );
         if (id !== revision) return;
         result.replaceChildren();
@@ -610,7 +626,8 @@ function editor() {
           status.className = "bad";
           status.textContent = errors.length + " to review";
           errors.forEach((e) => (make("div", e, result).className = "error"));
-          persistDeclarationIfUserData();
+          if (errors.some(e => /CBAM-(17|19)\b/.test(e))) paymentLinks(result);
+          if (!keepRevision) persistDeclarationIfUserData();
           return;
         }
         const incomplete2026 = data.finance?.estimateStatus === "incomplete_inputs";
@@ -667,8 +684,8 @@ function editor() {
             "22/22 checks passed · " +
             fmt(data.total) +
             " tCO₂e verified. Export ClearCBAM XML draft, formula-live .xlsx workbook & memo for $29 once, $99/yr, or Pro.";
-        download.disabled = false;
-        persistDeclarationIfUserData();
+        if (!keepRevision) await persistDeclarationIfUserData();
+        if (id === revision) download.disabled = false;
       } catch (e) {
         if (id === revision) {
           status.textContent = "Review";
@@ -899,12 +916,36 @@ function editor() {
     }
   };
 
+  async function deliverable(path, payload, origin) {
+    const access = await api("/api/export/access", payload, origin);
+    if (!access.available) throw Object.assign(Error(access.error), { status: 402 });
+    return api(path, payload, origin);
+  }
+
+  function paymentLinks(parent) {
+    const links = make("p", "", parent);
+    const packA = make("a", "Get $29 Filing Pack ↗", links);
+    packA.href = "/checkout/pack29";
+    packA.target = "_blank";
+    packA.rel = "noopener";
+    links.append(" · ");
+    const wiseA = make("a", "Wise B2B invoice", links);
+    wiseA.href = "/pricing?wise=pack29#wise";
+    links.append(" · ");
+    const restoreA = make("a", "Restore checkout/order ID", links);
+    restoreA.href = "/pricing#receipt";
+    links.append(" · ");
+    const keyA = make("a", "Validate Pro key", links);
+    keyA.href = "/pricing#key";
+  }
+
   if (chaseBtn) {
     chaseBtn.onclick = async () => {
       if (!chaseBox) return;
       chaseBtn.disabled = true;
       try {
-        const res = await api("/api/deliverables/chase", {
+        const res = await deliverable("/api/deliverables/chase", {
+          deliverable: "chase",
           rows,
           metadata,
           financeInputs,
@@ -926,6 +967,7 @@ function editor() {
       } catch (e) {
         chaseBox.hidden = false;
         chaseBox.textContent = e.message;
+        if (e.status === 402) paymentLinks(chaseBox);
       } finally {
         chaseBtn.disabled = false;
       }
@@ -1070,7 +1112,7 @@ function editor() {
         memoHtml,
         supplierChaseTxt,
         ...audit
-      } = await api(
+      } = await deliverable(
         "/api/export",
         {
           rows,
@@ -1120,20 +1162,7 @@ function editor() {
         filesEl.replaceChildren();
         make("p", e.message, filesEl);
         if (e.status === 402) {
-          const links = make("p", "", filesEl);
-          const packA = make("a", "Get $29 Filing Pack ↗", links);
-          packA.href = "/checkout/pack29";
-          packA.target = "_blank";
-          packA.rel = "noopener";
-          links.append(" · ");
-          const wiseA = make("a", "Wise B2B invoice", links);
-          wiseA.href = "/pricing?wise=pack29#wise";
-          links.append(" · ");
-          const restoreA = make("a", "Restore checkout/order ID", links);
-          restoreA.href = "/pricing#receipt";
-          links.append(" · ");
-          const keyA = make("a", "Validate Pro key", links);
-          keyA.href = "/pricing#key";
+          paymentLinks(filesEl);
         }
         download.disabled = false;
       }

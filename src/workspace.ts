@@ -154,6 +154,11 @@ export class CbamWorkspaceDO extends DurableObject<Env> {
     }
     return true;
   }
+  async canExport(idempotencyKey?: string) {
+    if (idempotencyKey && this.get("export_done:" + idempotencyKey)) return true;
+    const { pro, packs } = await this.status();
+    return pro || packs > 0;
+  }
   async reserveBundle(idempotencyKey: string, licenseOnly = false) {
     // P1-10: Universal completed reservation check before branching on current entitlement
     const doneKey = "export_done:" + idempotencyKey;

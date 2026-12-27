@@ -68,13 +68,7 @@ function uint8ToBase64(bytes: Uint8Array): string {
   return btoa(bin);
 }
 
-/**
- * Builds and validates ALL filing bundle artifacts BEFORE any entitlement spend occurs.
- */
-export function prepareExportBundle(
-  workspace: string,
-  req: ExportBundleRequest,
-): CompiledBundle {
+export function bundleIdentity(workspace: string, req: ExportBundleRequest) {
   const rows = normalize(req.rows);
   const metadata: RowMetadata[] = rows.map(
     (_, idx) => req.metadata?.[idx] ?? { rowId: `row-${idx + 1}` },
@@ -88,8 +82,6 @@ export function prepareExportBundle(
     fullYearComplete: req.financeInputs?.fullYearComplete,
   };
 
-  const compileReport = compile(rows);
-  const finance = calculateDeclarationFinance(rows, metadata, financeInputs);
   const sampleOnly = isEligibleFreeSample(rows, req.metadata);
   const declarationHash = createHash("sha256")
     .update(JSON.stringify({ rows, metadata, financeInputs }))
@@ -102,6 +94,20 @@ export function prepareExportBundle(
     .update(`${workspace}:${declarationHash}:${requestNonce}:bundle-v2`)
     .digest("hex");
 
+  return { rows, metadata, financeInputs, declarationHash, idempotencyKey, sampleOnly };
+}
+
+/**
+ * Builds and validates ALL filing bundle artifacts BEFORE any entitlement spend occurs.
+ */
+export function prepareExportBundle(
+  workspace: string,
+  req: ExportBundleRequest,
+): CompiledBundle {
+  const { rows, metadata, financeInputs, declarationHash, idempotencyKey, sampleOnly } =
+    bundleIdentity(workspace, req);
+  const compileReport = compile(rows);
+  const finance = calculateDeclarationFinance(rows, metadata, financeInputs);
   const supplierChaseTxt = buildSupplierChasePack(rows, finance);
 
   if (!compileReport.xml) {

@@ -34,7 +34,7 @@ import {
   type LocaleHint,
 } from "./intake";
 import { MAX_XLSX_COMPRESSED_BYTES } from "./xlsxIntake";
-import { prepareExportBundle } from "./exportBundle";
+import { bundleIdentity, isEligibleFreeSample, prepareExportBundle } from "./exportBundle";
 import { buildSupplierChasePack } from "./deliverables";
 import {
   normalizeMcpDeclarationArgs,
@@ -69,6 +69,8 @@ export type OpsPayload = { route: string; context: string } & (
         | "real_run"
         | "own_data_success"
         | "mcp_call"
+        | "export_attempt"
+        | "export"
         | "upgrade_click"
         | "lead_intent";
     }
@@ -309,7 +311,7 @@ const billing = {
   },
 };
 const recovery = {
-  pack: `Restore your $29 pack or $99 pass with your Polar checkout or order ID at ${billing.pricingUrl} and export in that browser.`,
+  pack: `Restore your $29 pack or $99 pass with your Polar checkout or order ID at ${billing.pricingUrl}#receipt and export in that browser.`,
   pro: "Use the Pro license key from your Polar receipt email as Authorization: Bearer <key> on /mcp.",
 };
 const mcpUpgrade = {
@@ -320,6 +322,27 @@ const mcpUpgrade = {
   recovery,
 };
 const { pro, freeTier, wiseInvoice } = mcpUpgrade;
+const chasePaymentError = "Supplier follow-up requires a filing credit or Pro. Drafting does not spend a credit.";
+const paymentRequired = {
+  error: "Filing bundle export requires a paid plan. Verification is free and unlimited. Choose $29 (1 export), $99 (12 exports / 12 months), or $149/mo Pro.",
+  upgrade: packOffer,
+  pass: passOffer,
+  repairHint: [packHint, "Wise B2B invoice: " + wiseInvoice.packUrl, recovery.pack, recovery.pro].join(" "),
+  proUpgrade: proUpgrade(checkout),
+  checkoutUrl: packCheckout,
+  checkout: billing.checkout,
+  wiseInvoice,
+  recovery,
+};
+const frictionRepairs: Record<string, string> = {
+  "CBAM-17": "defaultEmissions in tCO2e from supplier records, between 0 and precursorEmissions inclusive",
+  "CBAM-19": "carbonPaid as a nonnegative net EUR amount without a currency symbol, with proof for a positive amount",
+};
+function frictionHint(results: ReturnType<typeof check>[]) {
+  return results.flatMap((row, i) => row.errors
+    .filter(e => frictionRepairs[e.id])
+    .map(e => "Row " + (i + 1) + " " + e.id + " needs " + frictionRepairs[e.id] + ".")).join(" ");
+}
 function verifyHint(action: string) {
   return action + " Verification is free. For XML export, choose the $29 One-Time Filing Pack at " +
     packCheckout + " or request a Wise B2B invoice at " + wiseInvoice.url +
@@ -577,6 +600,7 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
     );
   }
   const repairs: Record<string, string> = {
+    ...frictionRepairs,
     "CBAM-11":
       "direct (tCO2e) from the installation’s direct emissions records",
     "CBAM-13": "electricity (MWh) from metered consumption for the goods",
@@ -593,6 +617,7 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
   });
   if (!sampleOnly)
     emitOpsEvent(ctx, { kind: "funnel", stage: "real_run", route: "/mcp", context });
+  if (report.xml) emitOpsEvent(ctx, { kind: "funnel", stage: "export_attempt", route: "/mcp", context });
   // An IP identifies a free quota bucket, never a paying principal.
   if (report.xml && !sampleOnly && !(await db.reserve(false, true)))
     return result({
@@ -602,10 +627,11 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
       total: report.total,
       mass: report.mass,
       unit: report.unit,
-      repairHint: [packHint, recovery.pack, recovery.pro].join(" "),
+      repairHint: paymentRequired.repairHint,
     }, true);
   captureRun(ctx, req, started, sampleOnly, normalized, report);
   if (report.xml) {
+    emitOpsEvent(ctx, { kind: "funnel", stage: "export", route: "/mcp", context });
     emitOpsEvent(ctx, {
       kind: "funnel",
       stage: "own_data_success",
@@ -620,9 +646,9 @@ async function mcp(body: string, db: Stub, ctx: OpsContext, req: Request, starte
           ...report,
           ...(missing.length
             ? {
-                repairHint:
+                repairHint: verifyHint(
                   missing.join(". ") +
-                  ". Use nonnegative decimal strings with up to 10 integer and 9 fractional digits. Omit unit labels. Never substitute zero or sample values for missing evidence.",
+                  ". Use nonnegative decimal strings with up to 10 integer and 9 fractional digits. Omit unit labels. Never substitute zero or sample values for missing evidence."),
               }
             : {}),
           hint: "Fix the flagged CBAM rules above. Supply nonnegative decimal strings for direct (tCO2e), electricity (MWh), and gridFactor (tCO2e/MWh).",
@@ -836,7 +862,7 @@ async function route(
   const raw = post ? await req.text() : "";
   if (raw.length > 200000) return requestFail("Too large", 413);
   if (
-    /^\/(?:api\/)?checkout(?:\/(?:pack29|pass99|annual|pro|polar|monthly|pro-monthly))?\/?$/.test(p)
+    /^\/(?:api\/(?:v1\/)?)?checkout(?:\/(?:pack29|pass99|annual|pro|polar|monthly|pro-monthly))?\/?$/.test(p)
   ) {
     if (post) return fail("Use GET", 405);
     const tier = /\/(?:pass99|annual)\/?$/.test(p)
@@ -873,7 +899,8 @@ async function route(
         kind: "funnel",
         stage: "upgrade_click",
         ipHash: checkoutActor(req, env.OPS_EVAL_INGEST_TOKEN),
-        route: p,
+        // Ops attributes and deduplicates checkouts by canonical tier path.
+        route: "/checkout/" + tier,
         context:
           tier === "pro"
             ? "pro"
@@ -920,7 +947,11 @@ async function route(
           route: p,
           context: "batch pass",
         });
-      return json({ ...batch, upgrade: packOffer, proUpgrade: proUpgrade(checkout) });
+      const repairs = frictionHint(batch.results);
+      return json({
+        ...batch, upgrade: packOffer, proUpgrade: proUpgrade(checkout),
+        ...(repairs && { repairHint: verifyHint(repairs) }),
+      });
     } catch {
       return fail(
         "Send 1–25 shipment rows as a JSON array of objects or CSV with template headers.",
@@ -938,7 +969,7 @@ async function route(
   if (
     post &&
     auth !== null &&
-    ["/mcp", "/api/export", "/api/export/bundle", "/api/extract"].includes(p)
+    ["/mcp", "/api/export", "/api/export/bundle", "/api/deliverables/chase", "/api/extract"].includes(p)
   ) {
     if (!bearer || !(await license(bearer, env, db)))
       return fail("Invalid Polar license", 401);
@@ -1168,6 +1199,31 @@ async function route(
       return fail("Invalid declaration payload.");
     }
   }
+  if (post && p === "/api/export/access") {
+    // Browser preview only. No artifacts or reservations, even for a paid workspace.
+    let identity;
+    try {
+      identity = bundleIdentity(workspace, {
+        rows: data.rows,
+        metadata: data.metadata,
+        financeInputs: data.financeInputs,
+        clientIdempotencyKey: data.idempotencyKey,
+      });
+    } catch {
+      return fail("Send valid declaration rows.");
+    }
+    const chase = data.deliverable === "chase";
+    if (identity.sampleOnly || await db.canExport(chase ? undefined : identity.idempotencyKey))
+      return json({ available: true });
+    if (!chase) emitOpsEvent(ctx, {
+      kind: "funnel", stage: "export_attempt", route: "/api/export", context: "browser payment required",
+    });
+    return json({
+      available: false,
+      ...paymentRequired,
+      ...(chase && { error: chasePaymentError }),
+    });
+  }
   if (post && p === "/api/deliverables/chase") {
     try {
       const rawRows = Array.isArray(data) ? data : data.rows ?? data;
@@ -1182,6 +1238,8 @@ async function route(
             ? "ec_quarterly_published"
             : "user_planning_scenario",
       };
+      if (!isEligibleFreeSample(rows, metadata) && !(await db.canExport()))
+        return json({ ...paymentRequired, error: chasePaymentError }, 402);
       const finance = calculateDeclarationFinance(rows, metadata, financeInputs);
       return json({ supplierChaseTxt: buildSupplierChasePack(rows, finance) });
     } catch {
@@ -1281,35 +1339,24 @@ async function route(
       preset >= 0 ? "sample-" + preset : sampleOnly ? "samples" : "custom",
       report.xml ? "pass" : "fail",
     ].join(" ");
+    if (p === "/api/verify" && source === "restore") ctx = undefined;
     if (!(sampleOnly && source === "auto" && p === "/api/verify"))
       emitOpsEvent(ctx, { kind: "funnel", stage, route: p, context });
     reportFailures(ctx, p, context, report.results);
     if (!sampleOnly && report.xml) {
-      if (isExportRoute && !(await db.reserveBundle(bundle!.idempotencyKey)))
-        return json(
-          {
-            error:
-              "Filing bundle export requires a paid plan. Verification is free and unlimited. Choose $29 (1 export), $99 (12 exports / 12 months), or $149/mo Pro.",
+      if (isExportRoute) {
+        emitOpsEvent(ctx, { kind: "funnel", stage: "export_attempt", route: p, context });
+        if (!(await db.reserveBundle(bundle!.idempotencyKey)))
+          return json({
+            ...paymentRequired,
             results: report.results,
             total: report.total,
             mass: report.mass,
             unit: report.unit,
             finance,
-            upgrade: packOffer,
-            pass: passOffer,
-            repairHint: packHint,
-            proUpgrade: proUpgrade(checkout),
-            checkoutUrl: packCheckout,
-            checkout: {
-              pack29: packCheckout,
-              pass99: passCheckout,
-              pro: checkout,
-            },
-            wiseInvoice,
-            recovery,
-          },
-          402,
-        );
+          }, 402);
+        emitOpsEvent(ctx, { kind: "funnel", stage: "export", route: p, context });
+      }
       emitOpsEvent(ctx, {
         kind: "funnel",
         stage: "own_data_success",
@@ -1338,7 +1385,7 @@ async function route(
       finance,
     };
     captureRun(ctx, req, started, sampleOnly, rows, verification);
-    if (p === "/api/verify" && !report.xml) {
+    if (!report.xml) {
       const index = report.results.findIndex(r => r.errors.length);
       const first = report.results[index].errors[0];
       const action = rows[index].operator && rows[index].mass &&
@@ -1346,7 +1393,7 @@ async function route(
         ? "Only operator and mass are present. Add EORI, period, origin, eight-digit CN code and installation ID. Complete fuel, emissions, precursor and payment fields from source records."
         : first.id + " " + first.message + " Correct all flagged fields in results.";
       return json({ ...verification, repairHint: verifyHint(
-        "Row " + (index + 1) + ". " + action + " Never substitute zero for missing evidence.",
+        "Row " + (index + 1) + ". " + action + " " + frictionHint(report.results) + " Never substitute zero for missing evidence.",
       ) });
     }
     return json(verification);
@@ -1361,8 +1408,10 @@ const handler = {
         ?.match(/(?:^|; )cbam=([a-f0-9]{64})(?:;|$)/)?.[1];
     // Polar currently returns to the alias on success and cancellation.
     // Keep same-host checkout links so existing workspaces retain their data.
-    const success = url.searchParams.get("checkout") === "success";
-    const canceled = url.searchParams.get("checkout") === "canceled";
+    const outcome = url.searchParams.get("checkout");
+    const checkoutId = url.searchParams.get("checkout_id");
+    const success = outcome === "success" || (!outcome && receiptId(checkoutId));
+    const canceled = outcome === "canceled" || outcome === "cancel";
     const returnHost = req.headers.get("cookie")?.split(";")
       .map(part => part.trim()).find(part => part.startsWith(returnCookie + "="));
     const fromAlias = returnHost === returnCookie + "=alias";
@@ -1371,7 +1420,6 @@ const handler = {
       req.method === "GET" && (success || canceled || !url.search) && (fromAlias || fromPrimary);
     const clearReturn = returnCookie + "=; Max-Age=0" + returnScope;
     const destination = fromAlias ? alias : base;
-    const checkoutId = url.searchParams.get("checkout_id");
     const recover = success && receiptId(checkoutId) && url.pathname === "/" && req.method === "GET";
     if (recover || (returning && destination !== url.origin)) {
       return new Response(null, {
@@ -1391,7 +1439,7 @@ const handler = {
     const secret = cookie || randomBytes(32).toString("hex");
     const id = hash(
       req.headers.has("authorization") &&
-        ["/mcp", "/api/export", "/api/export/bundle", "/api/extract"].includes(
+        ["/mcp", "/api/export", "/api/export/bundle", "/api/deliverables/chase", "/api/extract"].includes(
           url.pathname,
         )
         ? "bearer:" + req.headers.get("authorization")!.replace(/^Bearer /i, "")

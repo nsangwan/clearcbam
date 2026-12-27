@@ -555,6 +555,7 @@ it("excludes automatic fixtures, preserves demo quota and counts custom and batc
     const workspace = await runWorker("/api/workspace", { headers: { cookie } });
     expect(await workspace.json()).toMatchObject({ used: 0 });
     const edited = { ...sample, operator: "Custom mill" };
+    await submit("/api/verify", edited, "restore");
     await submit("/api/verify", edited, "auto");
     await submit("/api/v1/batch-verify", [sample], "import");
     await submit("/api/v1/batch-verify", [edited], "import");
@@ -616,8 +617,8 @@ it("returns canonical checkout on the very first custom export", async () => {
       total: "180",
       mass: "100",
     });
-    expect(spy.mock.calls.filter(([, init]) =>
-      JSON.parse(String(init?.body)).stage === "own_data_success")).toHaveLength(0);
+    expect(spy.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).stage))
+      .toEqual(["real_run", "export_attempt"]);
   } finally {
     spy.mockRestore();
   }
@@ -729,7 +730,7 @@ it("rejects disguised Pro links and deduplicates activated pack clicks independe
     await runWorker(path, { headers: { ...headers, purpose: "prefetch" } });
     await runWorker(path + "?internal=1", { headers });
     expect(spy).toHaveBeenCalledTimes(1);
-    await runWorker(path, { headers }, { ...bindings, POLAR_PACK29_URL: "https://buy.polar.sh/test-pack" });
+    await runWorker("/api/v1/checkout/pack29/", { headers }, { ...bindings, POLAR_PACK29_URL: "https://buy.polar.sh/test-pack" });
     expect(JSON.parse(String(spy.mock.calls[1][1]?.body))).toMatchObject({
       stage: "upgrade_click", route: path, context: "pack29",
     });
@@ -791,6 +792,64 @@ it("uses allowlisted MCP user-agent labels without forwarding raw agents to Ops"
         stage: "mcp_call", toolName: method, clientInfo: { name: "claude-desktop" },
       });
     }
+  } finally {
+    spy.mockRestore();
+  }
+});
+
+it("routes ID-only and cancel returns to the original browser host", async () => {
+  const headers = { cookie: "__Secure-clearcbam_return=alias" };
+  const id = crypto.randomUUID();
+  for (const [query, expected] of [
+    ["checkout=cancel", "checkout=canceled"],
+    ["checkout_id=" + id, "checkout=success#pack=" + id],
+  ]) {
+    const res = await runWorker("/?" + query, { headers });
+    expect(res.headers.get("location")).toBe("https://cbam.pistacks.com/?" + expected);
+  }
+});
+
+it.each(["", "/", "/pack29", "/pack29/", "/pass99/", "/pro/"])(
+  "accepts versioned checkout alias %s", async suffix => {
+    const response = await runWorker("/api/v1/checkout" + suffix + "?internal=1");
+    expect(response.status).toBe(307);
+    expect(response.headers.get("location")).toContain(
+      suffix.includes("pro") ? "buy.polar.sh" : suffix.includes("pass") ? "wise=pass99" : "wise=pack29",
+    );
+  },
+);
+
+it.each(["/api/verify", "/api/export/bundle", "/api/v1/batch-verify", "/mcp"])("explains both friction rules on %s", async path => {
+  const row = { ...sample, defaultEmissions: "123", carbonPaid: "-12" };
+  const body = path === "/mcp" ? {
+    jsonrpc: "2.0", id: 1, method: "tools/call",
+    params: { name: "verify_and_compile_cbam_declaration", arguments: row },
+  } : path.includes("batch") ? [row] : row;
+  const response = await runWorker(path + "?internal=1", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const data = await response.json<any>();
+  const hint = path === "/mcp" ? data.result._meta.repairHint : data.repairHint;
+  for (const text of ["CBAM-17", "defaultEmissions", "CBAM-19", "carbonPaid", "/checkout/pack29", "?wise=pack29#wise"])
+    expect(hint).toContain(text);
+});
+
+it("offers recovery without generating files or counting sample or internal previews", async () => {
+  const spy = vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null));
+  try {
+    const preview = async (operator: string, query = "") => {
+      const res = await runWorker("/api/export/access" + query, {
+        method: "POST", body: JSON.stringify({ rows: [{ ...sample, operator }] }),
+      });
+      expect(res.status).toBe(200);
+      return res.json();
+    };
+    expect(await preview(sample.operator)).toEqual({ available: true });
+    expect(await preview("Another mill", "?internal=1")).toMatchObject({ available: false });
+    expect(spy).not.toHaveBeenCalled();
+    const denied = await preview("Another mill");
+    expect(denied).toMatchObject({ available: false, checkoutUrl: LIVE_ORIGIN + "/checkout/pack29" });
+    expect(denied).not.toHaveProperty("xml");
+    expect(spy.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).stage))
+      .toEqual(["export_attempt"]);
   } finally {
     spy.mockRestore();
   }

@@ -146,14 +146,14 @@ export function check(r: Row) {
     [
       numeric(r.defaultEmissions) &&
         dec(r.defaultEmissions).lte(dec(r.precursorEmissions)),
-      "Defaults must be part of precursor emissions.",
+      "Enter unverified default emissions in tCO2e from supplier records, from 0 up to total precursor emissions.",
     ],
     [
       !/^202[67]/.test(r.period) ||
         dec(r.defaultEmissions).lte(total.times(".2")),
       "CBAM-DEF-20PCT · Unverified defaults exceed 20% of embedded emissions. Review estimates.",
     ],
-    [numeric(r.carbonPaid), "Enter nonnegative foreign carbon paid in EUR."],
+    [numeric(r.carbonPaid), "Enter net foreign carbon paid as a nonnegative EUR amount without a currency symbol. Reference proof for a positive amount."],
     [
       (!r.proof || name(r.proof)) &&
         (!dec(r.carbonPaid).gt(0) || name(r.proof)),

@@ -348,7 +348,7 @@ it("maps fresh checkout references back to the paying workspace", async () => {
   const refs = new Set<string>();
   const row = { ...sample, operator: "Custom mill" };
   expect((await request("/api/verify", row)).status).toBe(200);
-  for (const path of ["/api/export", "/api/export/bundle"]) {
+  for (const path of ["/api/export", "/api/export/bundle", "/api/deliverables/chase"]) {
     const response = await request(path, row);
     expect(response.status).toBe(402);
     expect(await response.json()).toMatchObject({
@@ -385,7 +385,23 @@ it("maps fresh checkout references back to the paying workspace", async () => {
     expect(JSON.parse(body)).toMatchObject({
       order_id: createHash("sha256").update(id).digest("hex"), totalAmountCents: 2900,
     });
-    expect((await request("/api/export", row)).status).toBe(200);
+    const payload = { rows: [row], idempotencyKey: "decl-1-rev-1" };
+    const access = async (data = payload) => (await request("/api/export/access", data)).json();
+    expect(await access()).toEqual({ available: true });
+    expect((await request("/api/deliverables/chase", row)).status).toBe(200);
+    mock.mockClear();
+    const ctx = createExecutionContext();
+    const exported = await worker.fetch(new Request(primary + "/api/export", {
+      method: "POST", headers: { cookie }, body: JSON.stringify(payload),
+    }), Object.assign({}, bindings, { SENTRY_DSN: "" }), ctx);
+    await waitOnExecutionContext(ctx);
+    expect(exported.status).toBe(200);
+    expect(await access()).toEqual({ available: true });
+    expect(await access({ ...payload, rows: [{ ...row, operator: "Another mill" }] }))
+      .toMatchObject({ available: false, recovery: { pack: expect.stringContaining("#receipt") } });
+    expect(mock.mock.calls.filter(([url]) => url === "https://ops.pistacks.com/v1/ingest")
+      .map(([, init]) => JSON.parse(String(init?.body)).stage))
+      .toEqual(["real_run", "export_attempt", "export", "own_data_success"]);
   } finally {
     mock.mockRestore();
   }
@@ -1158,7 +1174,7 @@ it("attributes MCP requests independently of sample, validation and payment outc
     const events = mock.mock.calls
       .filter(([url]) => url === "https://ops.pistacks.com/v1/ingest")
       .map(([, init]) => JSON.parse(String(init?.body)));
-    expect(events.map(event => event.stage)).toEqual(["mcp_call", "mcp_call", "real_run"]);
+    expect(events.map(event => event.stage)).toEqual(["mcp_call", "mcp_call", "real_run", "export_attempt"]);
     expect(events[1].toolName).toBe("verify_and_compile_cbam_declaration");
   } finally {
     mock.mockRestore();

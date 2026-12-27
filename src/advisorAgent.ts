@@ -25,6 +25,7 @@ import {
   type DeclarationV2,
   type RowMetadata,
 } from "./cbamFinance";
+import { isEligibleFreeSample } from "./exportBundle";
 import { buildSupplierChasePack } from "./deliverables";
 
 const EU_AND_EXEMPT = new Set([
@@ -834,6 +835,12 @@ export class CbamAdvisorAgent extends AIChatAgent<AdvisorEnv, CbamAdvisorState> 
             const decl = self.state.declaration;
             if (!decl || !decl.rows.length) {
               return { ok: false, error: "No declaration loaded." };
+            }
+            if (!isEligibleFreeSample(decl.rows, decl.metadata)) {
+              if (!(await self.env.CBAM_DO.getByName(wsId).canExport())) return {
+                ok: false,
+                error: "Supplier follow-up requires a filing credit or Pro. Get the $29 Filing Pack at /checkout/pack29, request a Wise B2B invoice at /pricing?wise=pack29#wise or restore a Polar order at /pricing#receipt.",
+              };
             }
             const fin = calculateDeclarationFinance(
               decl.rows,
